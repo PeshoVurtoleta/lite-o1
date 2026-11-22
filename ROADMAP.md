@@ -947,6 +947,11 @@ BitSet (checked at HEAD eaa46e3, `O1.js:3739`) has `test / set / unset / toggle`
   like the bulk ops. Use lite-loglogn RoaringSet's names (FastBit1024 already does).
   - Name Q-XSZ, cross-package: `symmetricDifferenceSize` vs `xorSize`. Rule it ONCE with lite-loglogn RoaringSet R2
     and the lite-fastbit32 1.8.0 intake; both ROADMAPs carry the same note.
+  - **RULED 2026-11-22 (maintainer, in the lite-fastbit32 1.8.0 research handshake,
+    `../LiteFastBit32/.handoff/PROPOSAL-word-ops-1.8.md` section 7): "symmetricDifferenceSize (Recommended)".**
+    The count is `symmetricDifferenceSize` on BitSet Q3, on lite-loglogn RoaringSet R2 and on FastBit32 /
+    FastBit64 / FastBit1024. (Rejected: "xorSize"; "Split by class family".) Binding; do not re-ask. The
+    in-place operation keeps the name `xor`.
 - **Q4 (candidate, consumer-gated): `firstClear()` / `nextClear(from)`** (java.util.BitSet `nextClearBit`).
   Without it BitSet cannot hand out free slots. O(1) like `nextSet` needs a second summary of the words that are
   not full (FastBit1024 keeps `_full` for this), so every `set` / `unset` pays more upkeep. That is a design
