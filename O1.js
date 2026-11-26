@@ -5048,16 +5048,22 @@ export class WindowFold {
      * so a Symbol / BigInt never reaches the arithmetic. Fails closed, ALL guards preceding every
      * store (a byte-identical no-op on any reject): a non-clean value throws via _bad; a position
      * counter that would reach 2^53 throws via _seqOverflow; a FULL ring throws via _full.
+     * _cmb reads v back from the Float64Array slot: the typed load keeps its result Float64 (a tagged
+     * argument made the phi tagged: a HeapNumber per push when MIN / MAX kept the accumulator, and per
+     * non-Smi sum when push's code was shared across ops). A non-Smi v the caller computes fresh still
+     * boxes at the call site when push is not inlined into its caller (the caller's choice).
      * @param {number} v  a clean number (not NaN; +/-Infinity accepted)
      * @returns {WindowFold} this
      */
     push(v) {
         if (typeof v !== 'number' || v !== v) return this._bad(v); // v !== v -> NaN
-        if (this._E >= MAX_SEQ) return this._seqOverflow();
-        if (this._E - this._F === this._cap) return this._full();
-        this._val[this._E & this._mask] = v;
-        this._bsum = this._cmb(this._bsum, v);
-        this._E++;
+        const E = this._E;
+        if (E >= MAX_SEQ) return this._seqOverflow();
+        if (E - this._F === this._cap) return this._full();
+        const i = E & this._mask;
+        this._val[i] = v;
+        this._bsum = this._cmb(this._bsum, this._val[i]);
+        this._E = E + 1;
         this._advance();
         return this;
     }

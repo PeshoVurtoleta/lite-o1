@@ -820,9 +820,9 @@ async function main() {
     };
     const wfAllocRes = allocLane('WindowFold', wfStep, 100000);
 
-    // WindowFold MIN over FRACTIONAL values (A6): the aggregate is never a Smi, so a query whose
-    // return merges with a non-inlined _cmb call boxes a HeapNumber on every op (the A6-WF engine
-    // bug read ~15 minor GCs / 1e6-call window here under the scav child's megamorphic driver).
+    // WindowFold MIN over FRACTIONAL values (A6): the aggregate is never a Smi. This lane is REPORTED
+    // (SCAV_KNOWN CALL-BOUNDARY): the step's own fresh `wfMinI[0] + 0.5` boxes at the REAL push call
+    // (push is not inlined here), the caller's box, not the library's. Gated twin: WindowFoldMinFracPre.
     // Values, the counter and the sink all live in typed slots (a closure-context double boxes).
     const wfMin = new WindowFold(WF_CAP, 'MIN');
     for (let k = 0; k < WF_W; k++) wfMin.push(k + 0.5); // bounded resident window, fractional
@@ -836,6 +836,20 @@ async function main() {
         wfMinSinkF[0] += wfMin.query();
     };
     const wfMinAllocRes = allocLane('WindowFoldMinFrac', wfMinStep, 100000);
+    const wfMinPreVals = [{}]; // generic elements: each slot an EXISTING HeapNumber (no call-boundary box)
+    for (let k = 0; k < WF_CAP; k++) wfMinPreVals[k] = k + 0.5;
+    const wfMinPre = new WindowFold(WF_CAP, 'MIN');
+    for (let k = 0; k < WF_W; k++) wfMinPre.push(wfMinPreVals[k]);
+    const wfMinPreI = new Int32Array(1);
+    wfMinPreI[0] = WF_W;
+    const wfMinPreSinkF = new Float64Array(1);
+    const wfMinPreStep = () => {
+        wfMinPreI[0] = (wfMinPreI[0] + 1) | 0;
+        wfMinPre.push(wfMinPreVals[wfMinPreI[0] & (WF_CAP - 1)]);
+        wfMinPre.evict();
+        wfMinPreSinkF[0] += wfMinPre.query();
+    };
+    allocLane('WindowFoldMinFracPre', wfMinPreStep, 100000);
 
     // RankSelect hot path: a STATIC build-once cs-poppy index, BUILT ONCE OUTSIDE the measured window
     // (the O(n) build + the ~3.2% index space are the disclosed co-headline, EXCLUDED from the per-op
@@ -1348,15 +1362,17 @@ async function main() {
     // ~1 B/op per GC; BitSet or (2e3 iterations -> a 2e4-call window) is COARSE, ~52 B/op per GC.
     // SCAV_KNOWN (S6): a lane that reads > SCAV_LIMIT on UNMODIFIED library code is a possible
     // library / engine bug -- never patched here, never a raised limit. It ships REPORTED with its
-    // KNOWN brief id (printed on stdout + stderr every run) until the engine unit closes it.
+    // KNOWN brief id (printed on stdout + stderr every run) until the engine unit closes it. An entry
+    // may instead be a permanent CALL-BOUNDARY characterization (the caller's box, by design).
     // A6 closed A6-WF (WindowFold.query inline combine): the 'WindowFold' (SUM) lane is gated again.
+    // A7 closed A7-WFP (WindowFold.push typed reload): the in-push box is gone, gated by the
+    // pre-boxed twin 'WindowFoldMinFracPre'.
     const SCAV_KNOWN = {
         // WindowFoldMinFrac: the step inlines evict + query; push (149 B + its own opt code's ~550 B
-        // inlined) is over the 920 B cumulative budget, so it stays a real call, and a fractional MIN
-        // push boxes at the call (the double argument) + inside push (the MIN select merges the tagged
-        // argument with the double field). 30-31 / 1e6 on 30cffa45, 45-46 on 8a710fdb (+ the query box).
-        // A push-side library unit, not this harness: REPORTED until A7-WFP closes it.
-        'WindowFoldMinFrac': 'A7-WFP',
+        // inlined) is over the 920 B cumulative budget, so it stays a real call, and the step's fresh
+        // fractional argument boxes at that call: 15-16 / 1e6 = the caller's call-boundary box, pinned
+        // in wfMinStep's opt code (a7-probes.log section 4). By design, REPORTED forever.
+        'WindowFoldMinFrac': 'CALL-BOUNDARY',
     };
     const { spawnSync } = await import('node:child_process');
     const { fileURLToPath } = await import('node:url');
@@ -1426,14 +1442,14 @@ async function main() {
     }
 
     // ---- verdict + GATE line ----------------------------------------------
-    let lanesOk = LANES.length === 29;
+    let lanesOk = LANES.length === 30;
     let laneGate = '';
     for (let li = 0; li < LANES.length; li++) {
         const l = LANES[li];
         if (!l.ok) lanesOk = false;
         laneGate += (li === 0 ? '' : ' ') + (l.bytes === null ? 'null' : l.bytes) + ' B/op (' + l.name + ')';
     }
-    if (LANES.length !== 29) console.error('  alloc lane count ' + LANES.length + ' (expected 29)');
+    if (LANES.length !== 30) console.error('  alloc lane count ' + LANES.length + ' (expected 30)');
     const ok = report.ok && trackedOk && live === 0 && leaks.length === 0 &&
         findings.length === 0 && lanesOk && scavOk && ufBadBranchOk && rsGapBranchOk && bitRetOk && rsReseedOk && abOk;
 
@@ -1447,7 +1463,7 @@ async function main() {
         ' | reseed=' + rsReseedBytes + '/' + rsReseedBound + ' B allocs=' + rsReseedAllocs + ' (CuckooMap forced re-seed)' +
         ' | bitRetGrowth=' + bitRetGrowth + ' B' +
         ' | ' + (ok ? 'ok' : 'FAIL') +
-        ' (tracked=' + trackedMid + ' sink=' + SINK + ' rlSink=' + rlSink + ' cuSink=' + cuSink + ' stSink=' + stSink + ' bsSink=' + bsSink + ' bhSink=' + bhSink + ' brSink=' + brSink + ' atSink=' + atSink + ' wfSink=' + wfSinkF[0] + ' wfMinSink=' + wfMinSinkF[0] + ' rsRankSink=' + rsRankSink + ' rsSelSink=' + rsSelSink + ' rsGapSink=' + rsGapSink + ' efAccSink=' + efAccSink + ' efNextSink=' + efNextSink + ' rvAddSink=' + rvAddSink + ' rvGetSink=' + rvGetSink + ' wfuSink=' + wfuSink + ' ufBadHit=' + ufBadHit + ' ufBadMiss=' + ufBadMiss + ' abGrowth=' + abDelta + ')');
+        ' (tracked=' + trackedMid + ' sink=' + SINK + ' rlSink=' + rlSink + ' cuSink=' + cuSink + ' stSink=' + stSink + ' bsSink=' + bsSink + ' bhSink=' + bhSink + ' brSink=' + brSink + ' atSink=' + atSink + ' wfSink=' + wfSinkF[0] + ' wfMinSink=' + wfMinSinkF[0] + ' wfMinPreSink=' + wfMinPreSinkF[0] + ' rsRankSink=' + rsRankSink + ' rsSelSink=' + rsSelSink + ' rsGapSink=' + rsGapSink + ' efAccSink=' + efAccSink + ' efNextSink=' + efNextSink + ' rvAddSink=' + rvAddSink + ' rvGetSink=' + rvGetSink + ' wfuSink=' + wfuSink + ' ufBadHit=' + ufBadHit + ' ufBadMiss=' + ufBadMiss + ' abGrowth=' + abDelta + ')');
 
     if (!ok) {
         if (!trackedOk) console.error('  vacuous: tracker held ' + trackedMid + ' instances (expected > 0)');
