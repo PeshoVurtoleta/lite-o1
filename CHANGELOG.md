@@ -6,6 +6,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `WindowFold.push` no longer boxes a HeapNumber per push when MIN / MAX KEEPS the accumulator (A7-WFP). `push` now
+  re-reads `v` from its Float64Array slot before `_cmb`, so the select stays Float64; before, the select joined a
+  Float64 field with the tagged parameter `v`, the phi went Tagged and the kept arm boxed a HeapNumber, 16 B on
+  Node (data-dependent: MIN on ascending data and MAX on descending data, not MIN-specific), and every non-Smi SUM
+  / PRODUCT result also boxed when `push`'s code was shared across ops. `push` bytecode is unchanged at 149 B
+  (budget limit unchanged). Public API and results are unchanged. alloc-per-op (lite-utils 1.1.2, node v26.8.2
+  darwin-arm64, 2026-11-26, 1 run, shared-feedback bench, PRELIMINARY host, REPORTED): push MIN fractional 15.98 ->
+  0.01 B/op, MAX descending 15.98 -> 0.00, SUM fractional 8.01 -> 0.00. Residual: a fractional value the caller
+  computes fresh and passes to a `push` that V8 does not inline is boxed by the caller at the call.
+
+### Tests
+
+- New `test/WindowFoldPushParity.test.js` (5): live `push` vs the HEAD (pre-A7) push body over 4 ops x 64 traces x
+  3000 steps (subnormals included), the 2^53 position ceiling, and must-fail controls M1-M3.
+- New `test/WindowFoldPushBoundary.test.js` (7, qa): position-wrap matrix at 2^30 / 2^31 / 2^32 / 2^53 - 2^13,
+  ceiling crossing with evicts, a value matrix (Smi edges, subnormals, +/-0, +/-MAX_VALUE, +/-Infinity, bad values),
+  capacity N-1 / N / N+1, kept-accumulator windows checked against a closed-form answer, re-entrancy from forEach,
+  and coercion traps (Number objects, valueOf / toString, Proxy) rejected with state untouched.
+- torture scavenge lane: new gated lane WindowFoldMinFracPre (MIN over pre-boxed fractional values) reads 0 and 0
+  in 3 of 3 runs (15-16 before A7-WFP, so it has teeth). WindowFoldMinFrac stays REPORTED, relabeled KNOWN
+  CALL-BOUNDARY: 30-31 -> 15-16 minor GCs per 1e6 calls; what remains is the harness step's own fresh fractional
+  double boxed at the real (non-inlined) `push` call. 30 lanes (was 29). Host: node v26.8.2 darwin-arm64,
+  2026-11-26, 3 runs each, PRELIMINARY (shared host), REPORTED tier. `npm test`: 905 tests.
+- devDependency `@zakkster/lite-utils` `^1.1.2` (was `^1.0.0`); `dependencies` stays empty.
+
 ## [1.12.1] - 2026-11-18
 
 Patch: `WindowFold.query()` no longer boxes a HeapNumber per call (the only `O1.js` code change since 1.12.0).

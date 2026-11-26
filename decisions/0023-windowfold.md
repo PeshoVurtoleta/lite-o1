@@ -151,4 +151,25 @@ frozen name -> int enum) and `WINDOWFOLD_MAX_CAPACITY` (2^31, the ring ceiling).
   WindowFoldMinFrac is REPORTED (KNOWN A7-WFP, push-side). The deopt-diff run gave no verdict
   and is REPORTED only: no deopt claim is made.
 
+## Amendment 2026-11-26 (A7-WFP)
+
+- `push()` re-reads `v` from the Float64Array slot before `_cmb` (local `E`, `i = E & mask`,
+  `_val[i] = v`, `_cmb(_bsum, _val[i])`). The public API and every result are unchanged
+  (parity test vs the HEAD push body: 4 ops x 64 traces x 3000 steps, exact values).
+- Mechanism: in the inlined `_cmb` the MIN / MAX select joined a Float64 input (the `_bsum`
+  field) with the tagged parameter `v`, so the phi was Tagged and the Float64 arm boxed a
+  HeapNumber (16 B on Node), only to be unboxed into the field at once. It fires whenever the select
+  KEEPS the accumulator (MIN ascending, MAX descending), so it is data-dependent, not
+  MIN-specific; the SUM / PRODUCT arms fed the same phi and boxed non-Smi results when `push`'s code was
+  shared across ops. A typed-array load is Float64 by construction.
+- Budget: `push` stays 149 B of bytecode (the local `E` pays for the reload); limit unchanged.
+- Measured (node v26.8.2 darwin-arm64, 2026-11-26, PRELIMINARY host, REPORTED): torture
+  WindowFoldMinFracPre 15-16 -> 0,0 (3 runs each); alloc-per-op (lite-utils 1.1.2, 1 run) push MIN
+  frac 15.98 -> 0.01 B/op, MAX desc 15.98 -> 0.00, SUM frac 8.01 -> 0.00.
+- Gate: new gated lane WindowFoldMinFracPre (pre-boxed values; teeth: 15-16 before). WindowFoldMinFrac
+  stays REPORTED and is relabeled KNOWN CALL-BOUNDARY (15-16 per 1e6 calls, was 30-31): the
+  harness step's own fresh fractional double is boxed at the real, non-inlined `push` call.
+  That is the caller's choice, by design, not a library item. The A6 line above that calls it
+  "KNOWN A7-WFP, push-side" is history and superseded here.
+
 MIT (c) Zahary Shinikchiev <shinikchiev@yahoo.com>

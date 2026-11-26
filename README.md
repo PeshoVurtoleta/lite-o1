@@ -1811,7 +1811,7 @@ CoarseTimerWheel is the honest Linux-4.8 non-cascading design: a far-future time
 
 | Operation                    | Steady-state allocations |
 | ---------------------------- | ------------------------ |
-| `push(v)`                    | **0** retained (fold into the running back sum + one de-amortized flip step, <= 2 combines). Open, KNOWN A7-WFP (REPORTED, not gated): a MIN `push` of fractional values that V8 leaves as a real call boxes, at the call and inside `push` (30-31 minor GCs per 1e6 calls in the WindowFoldMinFrac lane, node v26.8.2) |
+| `push(v)`                    | **0** retained (fold into the running back sum + one de-amortized flip step, <= 2 combines). Since A7-WFP `push` no longer boxes inside its body (it re-reads the value from the Float64Array slot, so the select stays Float64; gated lane WindowFoldMinFracPre reads 0 and 0). Caller-side: a fractional value the caller computes fresh and passes to a `push` that V8 leaves as a real call is boxed at the call by the caller (16 B on Node; 15-16 minor GCs per 1e6 calls in the REPORTED WindowFoldMinFrac lane, 3 of 3 runs, node v26.8.2 darwin-arm64, 2026-11-26, PRELIMINARY) |
 | `evict()`                    | **0** (advance the front + one de-amortized flip step) |
 | `query()`                    | **0** retained; 0 minor GCs per 1e6 calls in the gated scav lane (<= 2 combines over stored aggregates, the combine inlined in `query()`; the operator identity on an empty window). Residual: a `query()` that V8 does not inline into its caller boxes its non-Smi return once per call (a call-boundary property) |
 | `clear()`                    | **0** (resets positions + running sum + flip state; touches no store) |
@@ -1898,7 +1898,7 @@ WindowFoldUint32 is the BITWISE / MASKING window engine -- the sibling `WindowFo
 
 ## Testing
 
-**893 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
+**905 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
 
 ```bash
 npm test           # node:test cases (contract + boundary + differential fuzz)
@@ -1943,9 +1943,12 @@ are REPORTED-tier tools: engine changes run them before vs after as evidence, an
 `torture` gates two allocation terms: retained bytes per op (0 B/op, with a fail-closed verdict -- a null /
 non-finite measurement, an unsettled run, or fewer than 2 of 8 measured batches fails) and transient allocation,
 counted as minor GCs in a `--scav-child` process with a 1 MB semi-space (the max over two back-to-back windows
-must be `<= 2`, with a box control that must read `>= 2`; 29 lanes; WindowFold's SUM lane is gated again after
-A6 and read 0 and 0 in 3 of 3 runs on node v26.8.2; the WindowFoldMinFrac lane (MIN over fractional values)
-is REPORTED, KNOWN A7-WFP, a push-side box and an open engine item; the scav child runs with
+must be `<= 2`, with a box control that must read `>= 2`; 30 lanes; WindowFold's SUM lane is gated again after
+A6 and read 0 and 0 in 3 of 3 runs on node v26.8.2; the WindowFoldMinFracPre lane (MIN over pre-boxed fractional
+values) is gated since A7-WFP and read 0 and 0 in 3 of 3 runs (15-16 before the fix); the WindowFoldMinFrac lane
+(the step computes a fresh fractional double per call) is REPORTED, KNOWN CALL-BOUNDARY: 15-16 minor GCs per 1e6
+calls in 3 of 3 runs (30-31 before A7-WFP), the caller's own value boxed at the real `push` call, by design and not a library
+item; the scav child runs with
 `--no-concurrent-recompilation`). `maxMajor: 0` is gated; `maxPauseMs` is measured and REPORTED, not gated.
 `torture:d8` repeats the scavenge idea on a pointer-compressed d8 for five inlined windows (CuckooMap at a Smi
 and a non-Smi seed, RandomSet, AliasTable, Reservoir: `<= 2` per 1e6 calls); the `--no-turbo-inlining` window
