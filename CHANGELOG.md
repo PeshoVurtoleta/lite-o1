@@ -4,7 +4,10 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.12.2] - 2026-12-06
+
+Patch: `WindowFold.push` no longer boxes the kept accumulator (A7-WFP; the only `O1.js` code change
+since 1.12.1). Public API unchanged; the roster stays at twenty-one.
 
 ### Fixed
 
