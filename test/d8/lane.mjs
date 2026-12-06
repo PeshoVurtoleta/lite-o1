@@ -16,14 +16,19 @@
 // field representation is per map, see o1-pc.mjs), under
 //   --allow-natives-syntax --expose-gc --trace-gc --trace-opt --trace-deopt
 //   --min-semi-space-size=1 --max-semi-space-size=1 [--no-turbo-inlining]
-// INLINED run (default flags), GATED: cuckoo-smi, cuckoo-pc, randomset, alias and
-//   reservoir each <= 2 scavenges per 1e6 ops; box >= 2 per 5e5 in both parts;
+// INLINED run (default flags), GATED: cuckoo-smi, cuckoo-pc, randomset, alias,
+//   reservoir and bitset each <= 2 scavenges per 1e6 ops; box >= 2 per 5e5 in both parts;
 //   RESULT ok=true in both parts (every answer, field band, RNG band visit and
 //   tier check of o1-pc.mjs).
 // --no-turbo-inlining run, REPORTED: window counts printed, not gated (by design, S6):
 //   the int32 hashes _cuFmix32 / _cuHash RETURN (O1.js :3085 / :3107) box when outside
 //   [-2^30, 2^30) -- all of cuckoo-smi's count -- and on cuckoo-pc the Double seed fields
 //   also box as the _cuHash argument (:3214 / :3217). Harness must be clean: box >= 2, RESULT ok=true.
+//   ONE exception, GATED (SPEC-B6a T7 blindness floor): the bitset window must read
+//   >= BOX_MIN here -- its int32 helper arguments in [2^30, 2^31) are HeapNumbers once
+//   _bitsetCtz32 / _bitsetMsb32 / _bitsetPopcount32 stay real calls, so a low count means
+//   the window never reached the band (the inlined <= GATE reading would be vacuous).
+//   A reading < BOX_MIN is a FAIL needing a maintainer ruling -- never loosen it.
 // Either run: a missing / duplicated / unclosed window, a non-integer count, a
 // d8 exit != 0, a signal or a timeout = FAIL (fail closed).
 // opt / deopt events inside each window (--trace-opt / --trace-deopt) are REPORTED.
@@ -41,9 +46,10 @@ const GATE = 2;     // scavenges per 1e6 ops, inlined run
 const BOX_MIN = 2;  // scavenges per 5e5 boxes, every run
 const PARTS = {
   smi: ['cuckoo-smi', 'box'],
-  pc: ['cuckoo-pc', 'randomset', 'alias', 'reservoir', 'box'],
+  pc: ['cuckoo-pc', 'randomset', 'alias', 'reservoir', 'bitset', 'box'],
 };
-const GATED = ['cuckoo-smi', 'cuckoo-pc', 'randomset', 'alias', 'reservoir'];
+const GATED = ['cuckoo-smi', 'cuckoo-pc', 'randomset', 'alias', 'reservoir', 'bitset'];
+const BLIND_FLOOR = ['bitset']; // --no-turbo-inlining run: each must read >= BOX_MIN
 const ARMED = process.env.LITE_O1_TORTURE_BREAK === 'd8';
 const SCRIPT = fileURLToPath(new URL('./o1-pc.mjs', import.meta.url));
 const OPT_RE = /completed (optimizing|compiling)|\[optimizing|marking .* for optimization/;
@@ -127,6 +133,9 @@ for (const p of noinl.problems) fails.push('--no-turbo-inlining run: ' + p + ' -
 for (const w of GATED) {
   if (!(inl.counts[w] <= GATE)) fails.push('inlined ' + w + ' window: ' + inl.counts[w] + ' scavenges per 1e6 ops (gate <= ' + GATE + ')' + (ARMED && w === 'cuckoo-pc' ? ' [LITE_O1_TORTURE_BREAK=d8 armed: one HeapNumber per op]' : ''));
 }
+for (const w of BLIND_FLOOR) {
+  if (!(noinl.counts[w] >= BOX_MIN)) fails.push('--no-turbo-inlining ' + w + ' window: ' + noinl.counts[w] + ' scavenges per 1e6 ops (blindness floor >= ' + BOX_MIN + ': the non-inlined helpers must box its [2^30, 2^31) arguments) -- the window is blind; needs a maintainer ruling, never a looser floor');
+}
 for (const [label, s] of [['inlined', inl], ['--no-turbo-inlining', noinl]]) {
   if (!(s.box[0] >= BOX_MIN) || !(s.box[1] >= BOX_MIN)) fails.push(label + ' box control: ' + s.box.join('/') + ' scavenges per 5e5 boxes (smi/pc, expected >= ' + BOX_MIN + ') -- the counter is blind');
   if (s.result !== true) fails.push(label + ' RESULT not ok -- ' + s.tail);
@@ -134,7 +143,7 @@ for (const [label, s] of [['inlined', inl], ['--no-turbo-inlining', noinl]]) {
 
 process.stdout.write('D8 ' + bin + ' (pointer-compressed)\n');
 process.stdout.write('D8 inlined ' + fmt(inl) + ' (GATED: each <= ' + GATE + ' per 1e6 ops, box >= ' + BOX_MIN + ' per 5e5) | opt/deopt in window: ' + fmtTier(inl) + ' (REPORTED)\n');
-process.stdout.write('D8 no-inlining ' + fmt(noinl) + ' (window counts REPORTED; box >= ' + BOX_MIN + ' + RESULT gated) | opt/deopt in window: ' + fmtTier(noinl) + '\n');
+process.stdout.write('D8 no-inlining ' + fmt(noinl) + ' (window counts REPORTED except ' + BLIND_FLOOR.join(',') + ' >= ' + BOX_MIN + ' GATED; box >= ' + BOX_MIN + ' + RESULT gated) | opt/deopt in window: ' + fmtTier(noinl) + '\n');
 if (fails.length > 0) {
   for (const f of fails) process.stderr.write('D8 FAIL ' + f + '\n');
   process.exit(1);

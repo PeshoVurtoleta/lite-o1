@@ -3701,6 +3701,12 @@ function _bitsetCtz32(x) {
     return 31 - Math.clz32(x & -x);
 }
 
+/** Index of the HIGHEST set bit of a NONZERO int32 / uint32 (the reverse-cursor twin of _bitsetCtz32). */
+function _bitsetMsb32(x) {
+    // Callers pass int32-aliased masks (w | 0) so x stays a Smi; clz32 applies ToUint32: exact.
+    return 31 - Math.clz32(x);
+}
+
 /** Population count (number of set bits) of an int32, treated as 32 unsigned bits. */
 function _bitsetPopcount32(x) {
     x = x - ((x >>> 1) & 0x55555555);
@@ -3893,6 +3899,38 @@ export class BitSet {
     }
 
     /**
+     * The index of the LAST (highest) set bit, or -1 if none -- the mirror of firstSet().
+     * WORST-CASE O(1) via the summary: a bounded reverse descent (a <= 31-word top scan + a 3-hop
+     * clz32 walk), NEVER an O(words) scan. Never throws.
+     * @returns {number} the last set bit index, or -1
+     */
+    lastSet() {
+        const j = this._lastWordTo(this._w.length - 1);
+        if (j < 0) return -1;
+        return (j << 5) + _bitsetMsb32(this._w[j] | 0);
+    }
+
+    /**
+     * The index of the last set bit at index <= `from` (INCLUSIVE), or -1 if none -- the mirror of
+     * nextSet(from). WORST-CASE O(1) (the from-word's bits at or below `from`, then the reverse
+     * summary descent). A bad `from` (non-number, non-uint32, or >= capacity) returns -1 and NEVER
+     * throws (the family query contract). typeof FIRST so a Symbol / BigInt never reaches `>>>`.
+     * @param {number} from  inclusive upper bound
+     * @returns {number} the previous set bit index <= from, or -1
+     */
+    prevSet(from) {
+        if (typeof from !== 'number' || (from >>> 0) !== from || from >= this._nbits) return -1;
+        const iw = from >>> 5;
+        // Bits of the from-word at position <= (from & 31): 0xFFFFFFFF >>> (31 - (from & 31)) is a
+        // clean mask (the shift is in [0, 31], never a 32-shift).
+        const word = this._w[iw] & (0xFFFFFFFF >>> (31 - (from & 31)));
+        if (word !== 0) return (iw << 5) + _bitsetMsb32(word);
+        const j = this._lastWordTo(iw - 1);
+        if (j < 0) return -1;
+        return (j << 5) + _bitsetMsb32(this._w[j] | 0);
+    }
+
+    /**
      * In-place bitwise AND with another SAME-capacity BitSet. O(words), 0 B/op (writes into the
      * existing words). Rebuilds the summary. Fail closed: a non-BitSet or a capacity mismatch
      * throws [lite-o1] via _mismatch.
@@ -3948,6 +3986,170 @@ export class BitSet {
         for (let i = 0; i < a.length; i++) a[i] = a[i] & ~b[i];
         this._rebuildSummary();
         return this;
+    }
+
+    /**
+     * True iff some bit is set in BOTH this and `other` (a SAME-capacity BitSet). Read-only, early
+     * exit, 0 B/op. Summary-guided: descends _s3 -> _s2 -> _s1 -> data only where both sets have
+     * a non-empty word, so sparse operands read a handful of words; O(words) worst case. Fail
+     * closed: a non-BitSet or a capacity mismatch throws [lite-o1] via _mismatch.
+     * @param {BitSet} other
+     * @returns {boolean}
+     */
+    intersects(other) {
+        this._matchOrThrow(other);
+        const a3 = this._s3, b3 = other._s3, a2 = this._s2, b2 = other._s2;
+        const a1 = this._s1, b1 = other._s1, x = this._w, y = other._w;
+        for (let t = 0; t < a3.length; t++) {
+            let m3 = a3[t] & b3[t];
+            while (m3 !== 0) {
+                const j2 = (t << 5) + _bitsetCtz32(m3);
+                m3 &= m3 - 1;
+                let m2 = a2[j2] & b2[j2];
+                while (m2 !== 0) {
+                    const j1 = (j2 << 5) + _bitsetCtz32(m2);
+                    m2 &= m2 - 1;
+                    let m1 = a1[j1] & b1[j1];
+                    while (m1 !== 0) {
+                        const iw = (j1 << 5) + _bitsetCtz32(m1);
+                        m1 &= m1 - 1;
+                        if ((x[iw] & y[iw]) !== 0) return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True iff every bit set in this is also set in `other` (this is a SUBSET of other; a
+     * SAME-capacity BitSet). Read-only, early exit, 0 B/op. Summary-guided: a summary bit of this
+     * that other lacks is an immediate false, and only this set's non-empty words are visited;
+     * O(words) worst case. Fail closed on a non-BitSet / capacity mismatch.
+     * @param {BitSet} other
+     * @returns {boolean}
+     */
+    isSubsetOf(other) {
+        this._matchOrThrow(other);
+        const a3 = this._s3, b3 = other._s3, a2 = this._s2, b2 = other._s2;
+        const a1 = this._s1, b1 = other._s1, x = this._w, y = other._w;
+        for (let t = 0; t < a3.length; t++) {
+            let m3 = a3[t] | 0; // int32 mask: a helper argument stays a Smi on Node
+            if ((m3 & ~b3[t]) !== 0) return false;
+            while (m3 !== 0) {
+                const j2 = (t << 5) + _bitsetCtz32(m3);
+                m3 &= m3 - 1;
+                let m2 = a2[j2] | 0;
+                if ((m2 & ~b2[j2]) !== 0) return false;
+                while (m2 !== 0) {
+                    const j1 = (j2 << 5) + _bitsetCtz32(m2);
+                    m2 &= m2 - 1;
+                    let m1 = a1[j1] | 0;
+                    if ((m1 & ~b1[j1]) !== 0) return false;
+                    while (m1 !== 0) {
+                        const iw = (j1 << 5) + _bitsetCtz32(m1);
+                        m1 &= m1 - 1;
+                        if ((x[iw] & ~y[iw]) !== 0) return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * True iff this and `other` (a SAME-capacity BitSet) hold exactly the same bits. Read-only,
+     * early exit, 0 B/op. Summary-guided: relies on the class invariant that the summary is
+     * coherent with the data (equal sets have equal summaries), so a differing summary word is an
+     * immediate false and only non-empty words are compared; O(words) worst case. Fail closed on
+     * a non-BitSet / capacity mismatch.
+     * @param {BitSet} other
+     * @returns {boolean}
+     */
+    equals(other) {
+        this._matchOrThrow(other);
+        const a3 = this._s3, b3 = other._s3, a2 = this._s2, b2 = other._s2;
+        const a1 = this._s1, b1 = other._s1, x = this._w, y = other._w;
+        for (let t = 0; t < a3.length; t++) {
+            let m3 = a3[t] | 0; // int32 on both sides: a helper argument stays a Smi on Node
+            if (m3 !== (b3[t] | 0)) return false;
+            while (m3 !== 0) {
+                const j2 = (t << 5) + _bitsetCtz32(m3);
+                m3 &= m3 - 1;
+                let m2 = a2[j2] | 0;
+                if (m2 !== (b2[j2] | 0)) return false;
+                while (m2 !== 0) {
+                    const j1 = (j2 << 5) + _bitsetCtz32(m2);
+                    m2 &= m2 - 1;
+                    let m1 = a1[j1] | 0;
+                    if (m1 !== (b1[j1] | 0)) return false;
+                    while (m1 !== 0) {
+                        const iw = (j1 << 5) + _bitsetCtz32(m1);
+                        m1 &= m1 - 1;
+                        if (x[iw] !== y[iw]) return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * |this AND other| -- the size of the intersection with a SAME-capacity BitSet, WITHOUT
+     * materializing it. Read-only, one pass, O(words), 0 B/op. Fail closed on a non-BitSet /
+     * capacity mismatch.
+     * @param {BitSet} other
+     * @returns {number}
+     */
+    intersectionSize(other) {
+        this._matchOrThrow(other);
+        const x = this._w, y = other._w;
+        let c = 0;
+        for (let i = 0; i < x.length; i++) c += _bitsetPopcount32(x[i] & y[i]);
+        return c;
+    }
+
+    /**
+     * |this OR other| -- the size of the union with a SAME-capacity BitSet. Read-only, one pass,
+     * O(words), 0 B/op. Fail closed on a non-BitSet / capacity mismatch.
+     * @param {BitSet} other
+     * @returns {number}
+     */
+    unionSize(other) {
+        this._matchOrThrow(other);
+        const x = this._w, y = other._w;
+        let c = 0;
+        for (let i = 0; i < x.length; i++) c += _bitsetPopcount32(x[i] | y[i]);
+        return c;
+    }
+
+    /**
+     * |this AND NOT other| -- the size of this minus a SAME-capacity BitSet. Read-only, one pass,
+     * O(words), 0 B/op. Fail closed on a non-BitSet / capacity mismatch.
+     * @param {BitSet} other
+     * @returns {number}
+     */
+    differenceSize(other) {
+        this._matchOrThrow(other);
+        const x = this._w, y = other._w;
+        let c = 0;
+        for (let i = 0; i < x.length; i++) c += _bitsetPopcount32(x[i] & ~y[i]);
+        return c;
+    }
+
+    /**
+     * |this XOR other| -- the size of the symmetric difference with a SAME-capacity BitSet (the
+     * Hamming distance). Read-only, one pass, O(words), 0 B/op. Fail closed on a non-BitSet /
+     * capacity mismatch.
+     * @param {BitSet} other
+     * @returns {number}
+     */
+    symmetricDifferenceSize(other) {
+        this._matchOrThrow(other);
+        const x = this._w, y = other._w;
+        let c = 0;
+        for (let i = 0; i < x.length; i++) c += _bitsetPopcount32(x[i] ^ y[i]);
+        return c;
     }
 
     /** Number of set bits. O(words), 0 B/op (a disclosed co-headline, not the per-bit claim). */
@@ -4067,6 +4269,52 @@ export class BitSet {
                 const ni2 = (t << 5) + _bitsetCtz32(word3);
                 const ni1 = (ni2 << 5) + _bitsetCtz32(s2[ni2]);
                 return (ni1 << 5) + _bitsetCtz32(s1[ni1]);
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Largest data-word index j <= `sw` with _w[j] != 0, or -1 (the reverse mirror of
+     * _firstWordFrom). WORST-CASE O(1): a bounded reverse descent (a <= 31-word top scan + a 3-hop
+     * clz32 walk), never an O(words) loop. @private
+     */
+    _lastWordTo(sw) {
+        if (sw < 0) return -1;
+        const s1 = this._s1, s2 = this._s2, s3 = this._s3;
+        // Level 1: the _s1 word covering `sw`, bits <= (sw & 31). (31 - (sw & 31) in [0,31] -> clean mask.)
+        const i1 = sw >>> 5;
+        const word1 = s1[i1] & (0xFFFFFFFF >>> (31 - (sw & 31)));
+        if (word1 !== 0) return (i1 << 5) + _bitsetMsb32(word1);
+        // Climb via _s2: the last non-empty _s1 word strictly below i1 within its _s2 word. The
+        // strictly-below mask 0xFFFFFFFF >>> (32 - bit1) only runs for bit1 != 0 (never a 32-shift).
+        const i2 = i1 >>> 5;
+        const bit1 = i1 & 31;
+        if (bit1 !== 0) {
+            const word2 = s2[i2] & (0xFFFFFFFF >>> (32 - bit1));
+            if (word2 !== 0) {
+                const ni1 = (i2 << 5) + _bitsetMsb32(word2);
+                return (ni1 << 5) + _bitsetMsb32(s1[ni1] | 0);
+            }
+        }
+        // Climb via _s3: the last non-empty _s2 word strictly below i2 within its _s3 word.
+        const i3 = i2 >>> 5;
+        const bit2 = i2 & 31;
+        if (bit2 !== 0) {
+            const word3 = s3[i3] & (0xFFFFFFFF >>> (32 - bit2));
+            if (word3 !== 0) {
+                const ni2 = (i3 << 5) + _bitsetMsb32(word3);
+                const ni1 = (ni2 << 5) + _bitsetMsb32(s2[ni2] | 0);
+                return (ni1 << 5) + _bitsetMsb32(s1[ni1] | 0);
+            }
+        }
+        // Top: scan the _s3 words below i3 (<= 31, so this stays a FIXED bounded scan).
+        for (let t = i3 - 1; t >= 0; t--) {
+            const word3 = s3[t] | 0;
+            if (word3 !== 0) {
+                const ni2 = (t << 5) + _bitsetMsb32(word3);
+                const ni1 = (ni2 << 5) + _bitsetMsb32(s2[ni2] | 0);
+                return (ni1 << 5) + _bitsetMsb32(s1[ni1] | 0);
             }
         }
         return -1;

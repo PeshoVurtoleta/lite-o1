@@ -19,6 +19,16 @@
 //             randomset   RandomSet removeRandom + add + sample, RNG word in [2^30, 2^31)
 //             alias       AliasTable sample
 //             reservoir   Reservoir add (full: one draw per op) + get
+//             bitset      BitSet B6a: ALL 9 of intersects / isSubsetOf / equals /
+//                         intersectionSize / unionSize / differenceSize /
+//                         symmetricDifferenceSize / lastSet / prevSet per op (never a
+//                         rotation, which would hide a 1-in-9 box), the 3 relations on
+//                         BOTH a 1024-bit pair (s1 + data level) and a 2^20 + 1 pair
+//                         (s3 / s2 / s1 / data level); every int32 word argument the
+//                         window hands _bitsetCtz32 / _bitsetMsb32 / _bitsetPopcount32
+//                         at the FIRST call of each level lies in [2^30, 2^31) -- Smi on
+//                         Node, a HeapNumber on d8 when the helper is not inlined
+//                         (SPEC-B6a T7 / A1 / A3); see the BitSet block for the per-level map
 //             box         positive control
 // CuckooMap window op: delete + set (re-insert) + get + has of a present key.
 // box: one HeapNumber per op into a tagged slot, 5e5 ops -- it MUST scavenge
@@ -38,7 +48,7 @@
 // S7: every answer goes into an Int32Array SINK; seeds, fields and RNG band
 // visits are read OUTSIDE the windows. The only intended box is the box control
 // (and the cuckoo-pc window when armed: arm=cuckoo-pc, LITE_O1_TORTURE_BREAK=d8).
-import { CuckooMap, RandomSet, AliasTable, Reservoir } from '../../O1.js';
+import { CuckooMap, RandomSet, AliasTable, Reservoir, BitSet } from '../../O1.js';
 import { CUCKOO_PC_SEED, CUCKOO_SMI_SEED, RANDOMSET_SEED, ALIAS_SEED, RESERVOIR_SEED } from './seeds.mjs';
 
 const ARGS = typeof globalThis.arguments !== 'undefined' ? Array.from(globalThis.arguments) : [];
@@ -202,6 +212,179 @@ function rvOps(r, n) {
   }
 }
 
+// ---- BitSet B6a (SPEC-B6a T7): every op calls ALL 9 new methods ----------------
+// Operands (built OUTSIDE the window):
+//   a, b, c  1024 bits (32 words, _s1 / _s2 / _s3 one word each). Words 0..30 of a and b
+//            hold bits {30, k & 15}: each in [2^30, 2^31) (bit 30 set, bit 31 clear); word 31
+//            is empty, so _s1 = 0x7FFFFFFF is in the band too. b = a + bit 20 of word 30:
+//            isSubsetOf walks all 31 words (true), equals walks 30 then fails on word 30.
+//            c = a minus bit 30 (same _s1): a & ~c and a ^ c are 2^30 per word, so the
+//            differenceSize / symmetricDifferenceSize popcount arguments are in the band too
+//            (with both operands in the band, x & ~y and x ^ y always clear bit 30).
+//   g        2^20 + 1 bits (W 32769, L1 1025, L2 33, L3 2), the 16 bits
+//            ((q3 * 32 + q2) * 32 + q1) * 32 + q0, q* in {0, 30}: EVERY non-empty word at
+//            every level (_s3[0], _s2[0], _s2[30], _s1[0 / 30 / 960 / 990], data) is
+//            (1 << 30) | 1. lastSet runs the _lastWordTo top scan (i3 = 1); BS_FROMS walks
+//            prevSet through the in-word hit, the level-1 / level-2 / level-3 climbs and
+//            the low region.
+//   h        g + bit 1014725 (word 31710 = the LAST non-empty word): same summaries as g,
+//            so g.intersects(h) / g.isSubsetOf(h) / g.equals(h) hand _bitsetCtz32 the
+//            band masks (1 << 30) | 1 at the s3, s2 and s1 levels too (A3: the 1024-bit
+//            pair's s3 / s2 masks are the Smi 1). isSubsetOf walks all 16 words (true);
+//            equals walks them and fails on the last; intersects exits on the first word.
+// Only the POSITIVE non-Smi half [2^30, 2^31) is sampled; the negative half
+// [-2^31, -2^30) (bit 31 set) is not -- V8 boxes both halves alike (a non-Smi int32 is a
+// HeapNumber either way), and bit 31 in a raw word is the Node lanes' (torture.mjs) job.
+const BS_METHODS = ['intersects', 'isSubsetOf', 'equals', 'intersectionSize', 'unionSize',
+  'differenceSize', 'symmetricDifferenceSize', 'lastSet', 'prevSet'];
+// BSINK slot labels (0..8 = BS_METHODS on a / b / c / g; 9..11 = the relations on g / h)
+const BS_SLOTS = BS_METHODS.concat(['g.intersects(h)', 'g.isSubsetOf(h)', 'g.equals(h)']);
+const BS_BIG = 0x100001;
+// in-word bit 30 | in-word bit 31 | L1 climb | L2 climb | L3 climb (n - 1) | in-word, s2[30]
+// region low word | in-word, s2[0] region | L1 climb to word 0
+const BS_FROMS = new Int32Array([1014750, 1014751, 1014757, 1015811, 1048576, 984031, 31711, 32]);
+// The call schedule of one window function: it MIRRORS tierUp (WARM, SETTLE, SETTLE, POST,
+// SETTLE) + the window. It fails closed: a tierUp edit that changes the schedule changes the
+// replayed prevSet checksum below (and OPS, pinned at 2203000), so RESULT goes false.
+const BS_CALLS = [WARM, SETTLE, SETTLE, POST, SETTLE, WIN];
+const BSINK = new Int32Array(12);
+function bsOps(o, n) {
+  const a = o.a, b = o.b, c = o.c, g = o.g, h = o.h;
+  for (let i = 0; i < n; i++) {
+    BSINK[0] = (BSINK[0] + (a.intersects(b) ? 1 : 0)) | 0;
+    BSINK[1] = (BSINK[1] + (a.isSubsetOf(b) ? 1 : 0)) | 0;
+    BSINK[2] = (BSINK[2] + (a.equals(b) ? 1 : 0)) | 0;
+    BSINK[3] = (BSINK[3] + a.intersectionSize(b)) | 0;
+    BSINK[4] = (BSINK[4] + a.unionSize(b)) | 0;
+    BSINK[5] = (BSINK[5] + a.differenceSize(c)) | 0;
+    BSINK[6] = (BSINK[6] + a.symmetricDifferenceSize(c)) | 0;
+    BSINK[7] = (BSINK[7] + g.lastSet()) | 0;
+    BSINK[8] = (BSINK[8] + g.prevSet(BS_FROMS[i & 7])) | 0;
+    BSINK[9] = (BSINK[9] + (g.intersects(h) ? 1 : 0)) | 0;
+    BSINK[10] = (BSINK[10] + (g.isSubsetOf(h) ? 1 : 0)) | 0;
+    BSINK[11] = (BSINK[11] + (g.equals(h) ? 1 : 0)) | 0;
+  }
+}
+// Band check: v is the exact int32 value a B6a body hands to its helper, computed here by
+// the same expression; on a pointer-compressed d8 it must be a HeapNumber (not a Smi).
+const BS_BAND = [];
+function bsBand(name, v) {
+  const ok = !%IsSmi(v) && v >= LO && v < HI;
+  BS_BAND.push(name + (ok ? '' : '=' + v + '!'));
+  check(ok, 'bitset: band sample ' + name + ' = ' + v + ' IsSmi ' + %IsSmi(v) + ' (want a non-Smi in [2^30, 2^31))');
+}
+const bsSnap = (s) => [new Uint32Array(s._w), new Uint32Array(s._s1), new Uint32Array(s._s2), new Uint32Array(s._s3)];
+function bsSame(s, snap) {
+  const cur = [s._w, s._s1, s._s2, s._s3];
+  for (let l = 0; l < 4; l++) {
+    if (cur[l].length !== snap[l].length) return false;
+    for (let i = 0; i < snap[l].length; i++) if (cur[l][i] !== snap[l][i]) return false;
+  }
+  return true;
+}
+function bitsetWindow() {
+  // Pre-B6a O1.js (e.g. git HEAD before B6a): fail LOUDLY, never skip the window.
+  for (const m of BS_METHODS) {
+    if (typeof BitSet.prototype[m] !== 'function') throw new Error('o1-pc.mjs bitset window: BitSet.prototype.' + m + ' is missing -- this O1.js predates B6a');
+  }
+  const a = new BitSet(1024), b = new BitSet(1024), c = new BitSet(1024);
+  for (let k = 0; k < 31; k++) {
+    a.set((k << 5) + 30); a.set((k << 5) + (k & 15));
+    b.set((k << 5) + 30); b.set((k << 5) + (k & 15));
+    c.set((k << 5) + (k & 15));
+  }
+  b.set((30 << 5) + 20);
+  const g = new BitSet(BS_BIG);
+  for (let q = 0; q < 16; q++) {
+    const q3 = (q & 8) ? 30 : 0, q2 = (q & 4) ? 30 : 0, q1 = (q & 2) ? 30 : 0, q0 = (q & 1) ? 30 : 0;
+    g.set(((q3 * 32 + q2) * 32 + q1) * 32 + q0);
+  }
+  const h = new BitSet(BS_BIG);
+  for (let q = 0; q < 16; q++) {
+    const q3 = (q & 8) ? 30 : 0, q2 = (q & 4) ? 30 : 0, q1 = (q & 2) ? 30 : 0, q0 = (q & 1) ? 30 : 0;
+    h.set(((q3 * 32 + q2) * 32 + q1) * 32 + q0);
+  }
+  h.set(1014725);
+  const o = { a, b, c, g, h };
+
+  // Reference (outside the window): a naive per-bit scan over test(), the pre-B6a API.
+  let rInt = 0, rSub = 1, rEq = 1, rIs = 0, rUs = 0, rDs = 0, rXs = 0, rLast = -1;
+  for (let i = 0; i < 1024; i++) {
+    const ta = a.test(i), tb = b.test(i), tc = c.test(i);
+    if (ta && tb) { rInt = 1; rIs++; }
+    if (ta || tb) rUs++;
+    if (ta && !tb) rSub = 0;
+    if (ta !== tb) rEq = 0;
+    if (ta && !tc) rDs++;
+    if (ta !== tc) rXs++;
+  }
+  for (let i = BS_BIG - 1; i >= 0; i--) if (g.test(i)) { rLast = i; break; }
+  let rGInt = 0, rGSub = 1, rGEq = 1;
+  for (let i = 0; i < BS_BIG; i++) {
+    const tg = g.test(i), th = h.test(i);
+    if (tg && th) rGInt = 1;
+    if (tg && !th) rGSub = 0;
+    if (tg !== th) rGEq = 0;
+  }
+  const rPrev = new Int32Array(8);
+  for (let k = 0; k < 8; k++) {
+    rPrev[k] = -1;
+    for (let i = BS_FROMS[k]; i >= 0; i--) if (g.test(i)) { rPrev[k] = i; break; }
+  }
+  // Single-call answers (outside the window) against the reference, exact.
+  const one = [a.intersects(b) ? 1 : 0, a.isSubsetOf(b) ? 1 : 0, a.equals(b) ? 1 : 0, a.intersectionSize(b),
+    a.unionSize(b), a.differenceSize(c), a.symmetricDifferenceSize(c), g.lastSet()];
+  const ref = [rInt, rSub, rEq, rIs, rUs, rDs, rXs, rLast];
+  for (let m = 0; m < 8; m++) check(one[m] === ref[m], 'bitset: ' + BS_METHODS[m] + ' = ' + one[m] + ' (reference ' + ref[m] + ')');
+  const oneG = [g.intersects(h) ? 1 : 0, g.isSubsetOf(h) ? 1 : 0, g.equals(h) ? 1 : 0];
+  const refG = [rGInt, rGSub, rGEq];
+  for (let m = 0; m < 3; m++) check(oneG[m] === refG[m], 'bitset: ' + BS_SLOTS[9 + m] + ' = ' + oneG[m] + ' (reference ' + refG[m] + ')');
+  check(rGInt === 1 && rGSub === 1 && rGEq === 0, 'bitset: g / h design drifted (reference ' + refG.join(',') + ', want 1,1,0)');
+  for (let k = 0; k < 8; k++) check(g.prevSet(BS_FROMS[k]) === rPrev[k], 'bitset: prevSet(' + BS_FROMS[k] + ') = ' + g.prevSet(BS_FROMS[k]) + ' (reference ' + rPrev[k] + ')');
+  check(rInt === 1 && rSub === 1 && rEq === 0 && rIs === 62 && rUs === 63 && rDs === 31 && rXs === 31 && rLast === 1014750,
+    'bitset: operand design drifted (reference ' + ref.join(',') + ', want 1,1,0,62,63,31,31,1014750)');
+
+  // Band check: the helper arguments of every method / every level the window reaches.
+  bsBand('intersects.m1', a._s1[0] & b._s1[0]);
+  bsBand('isSubsetOf.m1', a._s1[0] | 0);
+  bsBand('equals.m1', a._s1[0] | 0);
+  bsBand('rel.s3', g._s3[0] & h._s3[0]);
+  bsBand('rel.s2', g._s2[30] | 0);
+  bsBand('intersectionSize.w', a._w[30] & b._w[30]);
+  bsBand('unionSize.w', a._w[30] | b._w[30]);
+  bsBand('differenceSize.w', a._w[30] & ~c._w[30]);
+  bsBand('symmetricDifferenceSize.w', a._w[30] ^ c._w[30]);
+  bsBand('lastSet.top.s3', g._s3[0] | 0);
+  bsBand('lastSet.s2', g._s2[30] | 0);
+  bsBand('lastSet.s1', g._s1[990] | 0);
+  bsBand('lastSet.w', g._w[31710] | 0);
+  bsBand('prevSet.inword', g._w[31710] & (0xFFFFFFFF >>> (31 - (1014750 & 31))));
+  bsBand('prevSet.L1', g._s1[990] & (0xFFFFFFFF >>> (31 - (31710 & 31))));
+  bsBand('prevSet.L2', g._s2[30] & (0xFFFFFFFF >>> (32 - (991 & 31))));
+  bsBand('prevSet.L3', g._s3[0] & (0xFFFFFFFF >>> (32 - (31 & 31))));
+  // ... and the counter's teeth: an in-band (31-bit) value of the same shape IS a Smi.
+  check(%IsSmi(c._w[30] | 0) && %IsSmi(a._w[30] & 0x3FFFFFFF), 'bitset: %IsSmi does not see a 31-bit Smi (band check blind)');
+
+  const snap = [bsSnap(a), bsSnap(b), bsSnap(c), bsSnap(g), bsSnap(h)];
+  const tf = tierUp(bsOps, o, 0);
+  print('MARK begin bitset');
+  bsOps(o, WIN, 0);
+  print('MARK end');
+  tierNote('bitset', tf, bsOps);
+
+  // Checksums (outside the window): replay the call schedule over the reference answers.
+  const want = new Int32Array(12);
+  for (let m = 0; m < 8; m++) want[m] = Math.imul(ref[m], OPS);
+  for (let m = 0; m < 3; m++) want[9 + m] = Math.imul(refG[m], OPS);
+  let wp = 0;
+  for (const n of BS_CALLS) for (let i = 0; i < n; i++) wp = (wp + rPrev[i & 7]) | 0;
+  want[8] = wp;
+  for (let m = 0; m < 12; m++) check(BSINK[m] === want[m], 'bitset: ' + BS_SLOTS[m] + ' checksum ' + BSINK[m] + ' (want ' + want[m] + ')');
+  const ops = [a, b, c, g, h];
+  for (let s = 0; s < 5; s++) check(bsSame(ops[s], snap[s]), 'bitset: operand ' + 'abcgh'[s] + ' changed (a read-only method wrote)');
+  FACTS.push('bitset ref=' + ref.join(',') + ' refGH=' + refG.join(',') + ' prev=' + Array.from(rPrev).join(',') + ' band=' + (BS_BAND.length - BS_BAND.filter((x) => x.endsWith('!')).length) + '/' + BS_BAND.length + ' nonSmi [' + BS_BAND.join(' ') + '] sink=' + Array.from(BSINK).join(','));
+}
+
 if (PART === 'smi') {
   // No out-of-band CuckooMap is ever built in this process.
   cuckooWindow('cuckoo-smi', CUCKOO_SMI_SEED, 0, -881690865, true, false);
@@ -227,6 +410,8 @@ if (PART === 'smi') {
   check(SINK[9] === 2203000, 'reservoir: ops ' + SINK[9] + ' (want 2203000)');
   check(SINK[8] === RESERVOIR_GETSUM, 'reservoir: get checksum ' + SINK[8] + ' (want ' + RESERVOIR_GETSUM + ')');
   check(rv.size === 64, 'reservoir: final size ' + rv.size + ' (want 64)');
+
+  bitsetWindow();
 }
 
 // ---- box: the positive control (the counter is blind if this reads < 2) -------
