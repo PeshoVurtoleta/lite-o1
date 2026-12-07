@@ -1,6 +1,6 @@
 # @zakkster/lite-o1
 
-Version: 1.12.2
+Version: 1.13.0
 License: MIT (c) Zahary Shinikchiev <shinikchiev@yahoo.com>
 Runtime dependencies: none. ESM only. ASCII-only source. sideEffects: false.
 Node: >= 18.
@@ -13,7 +13,7 @@ op is O(1) worst-case (or O(1)-amortized where stated) and allocates zero bytes
 after construction, and a shipped witness harness demonstrates the flat
 throughput curve against a built-in foil.
 
-v1.12.2 ships twenty-one members: SparseSet, RingDeque, UnionFind, MonoDeque, MinStack,
+v1.13.0 ships twenty-one members: SparseSet, RingDeque, UnionFind, MonoDeque, MinStack,
 RandomSet, FreqO1, BucketQueue, TimerWheel, HierarchicalTimerWheel, RingLog, CuckooMap,
 SparseTable, BitSet, AliasTable, CoarseTimerWheel, WindowFold, RankSelect, EliasFano, Reservoir, and
 WindowFoldUint32. They share no mutable module state, so a bundler that imports one drops the others
@@ -173,7 +173,7 @@ RingLog).
   power of two), fail closed on a full push; the sibling of WindowFold's numeric SUM/MIN/MAX/PRODUCT
   aggregator. For numeric folds use WindowFold; for arbitrary-index / out-of-order range aggregation use
   @zakkster/lite-logn's Fenwick.
-- `VERSION` -- string, '1.12.2'.
+- `VERSION` -- string, '1.13.0'.
 
 ## SparseSet
 
@@ -1079,7 +1079,12 @@ the torture gate proves the allocation claim separately from the O(words) time c
                          pass, O(words), 0 B/op, no temporary set.
 - All seven two-set methods above fail closed like the bulk ops: a non-BitSet or a capacity
                          mismatch throws a RangeError [lite-o1] (the same other-set check), and
-                         nothing is written.
+                         nothing is written. Exception, also for and / or / xor / andNot: if
+                         String(other) itself throws, that error is thrown instead (a TypeError for
+                         new BitSet(64).intersects(Object.create(null)); the caller's own error for
+                         an object whose toString throws). A Proxy that throws during the check (a
+                         throwing trap, or a revoked Proxy) propagates its error the same way. Still
+                         fail closed: no answer is returned and nothing is written.
 - popcount() -> number   Number of set bits (a full word scan). `size` getter is an alias.
 - setAll() -> this       Set every bit in [0, capacity); bits beyond capacity stay 0. Rebuilds
                          the summary.

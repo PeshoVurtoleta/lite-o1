@@ -4,7 +4,7 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.13.0] - 2026-12-07
 
 Nine new `BitSet` methods (relations, counts, reverse cursor). Public API otherwise unchanged; the roster stays at
 twenty-one. Minor (additive).
@@ -23,6 +23,12 @@ twenty-one. Minor (additive).
 - `BitSet.lastSet()` / `BitSet.prevSet(from)`: the mirror of `firstSet` / `nextSet`, worst-case O(1) via the
   summary. `from` is inclusive; a bad `from` (including `from >= capacity`) returns -1 and never throws.
 - `O1.d.ts` declares the nine methods.
+- Documented (no code change): when `other` is not a BitSet, the error message is built with `String(other)`; if
+  that conversion itself throws (`Object.create(null)` gives a TypeError, an object whose `toString` throws gives
+  the caller's own error), that error is thrown instead of RangeError `[lite-o1]`. It is pre-existing and covers
+  the seven two-set methods and the four bulk ops (`and` / `or` / `xor` / `andNot`). A Proxy that throws during the
+  check (a throwing trap, or a revoked Proxy) propagates its error the same way. Still fail closed: no answer is
+  returned and nothing is written.
 
 ### Tests
 
@@ -59,7 +65,7 @@ All figures: node v26.8.2 darwin-arm64, 2026-12-07.
   calls; doubling the cycle counts does not grow it. Inferred cause: `Uint32Array` loads of the 0xFFFFFFFF NIL
   sentinels boxing below the optimizing tiers. `minor > 0` on the GATE line is the harness-regression signal.
 - `npm run budget` (DETERMINISTIC, outside `npm test` / `verify`): 11 new BitSet limits, each the measured
-  bytecode length with no headroom; the 17 existing BitSet limits are unchanged; `O1.js` stamp bf1651fa; BUDGET
+  bytecode length with no headroom; the 17 existing BitSet limits are unchanged; `O1.js` stamp acbfe0be; BUDGET
   ok, controls 43 of 43 held. The reasons:
   - `intersects` 271 B: three nested ctz32 loops over `_s3` / `_s2` / `_s1` plus the data AND, early exit.
   - `isSubsetOf` 319 B: a `m & ~other` reject at every level before descending.
