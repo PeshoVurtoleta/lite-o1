@@ -17,6 +17,13 @@ for (let r = 0; r < 100; r++) {
     a.or(b);
     a.and(b);
     acc = (acc + a.popcount()) | 0;
+    if (a.intersects(b)) acc++;
+    if (a.isSubsetOf(b)) acc++;
+    if (b.isSubsetOf(a)) acc++;
+    if (a.equals(b)) acc++;
+    acc = (acc + a.intersectionSize(b) + a.unionSize(b) + a.differenceSize(b) + a.symmetricDifferenceSize(b)) | 0;
+    acc = (acc + a.lastSet()) | 0;
+    for (let i = a.lastSet(), c = 0; i >= 0 && c < 2000; i = a.prevSet(i - 1), c++) acc = (acc + i) | 0;
     a.forEach(fn);
     a.clear();
 }

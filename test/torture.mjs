@@ -277,6 +277,17 @@ async function main() {
             bs2.set((i + 3) & 1023);
             bs.or(bs2);
             bs.unset(i & 1023);
+            // B6a read-only surface (relations + counts + reverse cursor) before tracking: none of
+            // them may retain the operand or the instance.
+            bs.intersects(bs2);
+            bs.isSubsetOf(bs2);
+            bs.equals(bs2);
+            bs.intersectionSize(bs2);
+            bs.unionSize(bs2);
+            bs.differenceSize(bs2);
+            bs.symmetricDifferenceSize(bs2);
+            bs.lastSet();
+            bs.prevSet(i & 1023);
             tracker.track(bs, noop, 'bitset', { audit: true });
             // AliasTable owns only its three typed arrays (_prob + _alias + _w); nothing external
             // to release. Its arrays hold numbers, so a reclaimed instance is the desired outcome,
@@ -742,6 +753,119 @@ async function main() {
     const bitOrStep = () => { bitA.or(bitB); };
     const bitOrAllocRes = allocLane('BitSet or', bitOrStep, 2000);
 
+    // BitSet B6a RELATIONS + COUNTS (SPEC-B6a T5 / ASSERTION 5): read-only two-set queries, 0 B/op.
+    // Every operand word carries bit 31 (raw Uint32Array reads >= 2^31) and every data word is
+    // non-empty, so _s1 / _s2 are all-ones raw words (>= 2^31 too) and each relation step is ONE
+    // FULL summary walk (2048 data words, no early exit before the end). Each relation lane
+    // ALTERNATES a default-answer operand (intersects(A, B30) false, isSubsetOf(A, BC) / equals(A, A2)
+    // true -- what a body that reads nothing would also return) with a LAST-WORD-DECIDED operand
+    // (B30L / BCL / A2L differ from B30 / BC / A2 only in the last data word, 2047, so the answer
+    // flips only if the walk reaches it). Every answer is checked (b6Hit / b6Miss): a lane that
+    // stopped walking, or never walked, misses on the decided step. Sinks are int32.
+    const relA = new BitSet(BS_BITS), relA2 = new BitSet(BS_BITS);
+    const relB30 = new BitSet(BS_BITS), relBC = new BitSet(BS_BITS);
+    for (let w = 0; w < (BS_BITS >>> 5); w++) {
+        relA.set((w << 5) + 31);                              // 0x80000000 every word
+        relA2.set((w << 5) + 31);                             // equal twin of relA
+        relB30.set((w << 5) + 30);                            // 0x40000000 every word (disjoint data)
+        relBC.set((w << 5) + 31); relBC.set((w << 5) + 30);   // 0xC0000000 every word (superset)
+    }
+    // Last-word-decided twins (bit BS_BITS-1 = bit 31 of word 2047: clear in relB30, set in relBC /
+    // relA2): relB30L intersects relA ONLY at word 2047; relBCL / relA2L hold 0x40000000 there, so
+    // relA is not a subset of / not equal to them ONLY at word 2047. Summaries stay identical.
+    const relB30L = new BitSet(BS_BITS), relBCL = new BitSet(BS_BITS), relA2L = new BitSet(BS_BITS);
+    relB30L.or(relB30); relB30L.set(BS_BITS - 1);
+    relBCL.or(relBC); relBCL.unset(BS_BITS - 1);
+    relA2L.or(relA2); relA2L.unset(BS_BITS - 1); relA2L.set(BS_BITS - 2);
+    let relT = 0;
+    const BS_WORDS = BS_BITS >>> 5;
+    let b6Hit = 0;
+    let b6Miss = 0;
+    const b6Check = (ok) => { if (ok) b6Hit = (b6Hit + 1) | 0; else b6Miss = (b6Miss + 1) | 0; };
+    const relIntStep = () => { relT ^= 1; b6Check(relA.intersects(relT === 1 ? relB30L : relB30) === (relT === 1)); };
+    const relIntAllocRes = allocLane('BitSet intersects >=2^31 word', relIntStep, 2000);
+    const relSubStep = () => { relT ^= 1; b6Check(relA.isSubsetOf(relT === 1 ? relBCL : relBC) === (relT === 0)); };
+    const relSubAllocRes = allocLane('BitSet isSubsetOf >=2^31 word', relSubStep, 2000);
+    const relEqStep = () => { relT ^= 1; b6Check(relA.equals(relT === 1 ? relA2L : relA2) === (relT === 0)); };
+    const relEqAllocRes = allocLane('BitSet equals >=2^31 word', relEqStep, 2000);
+    const cntIntStep = () => { b6Check(relA.intersectionSize(relBC) === BS_WORDS); };
+    const cntIntAllocRes = allocLane('BitSet intersectionSize >=2^31 word', cntIntStep, 2000);
+    const cntUniStep = () => { b6Check(relA.unionSize(relB30) === 2 * BS_WORDS); };
+    const cntUniAllocRes = allocLane('BitSet unionSize >=2^31 word', cntUniStep, 2000);
+    const cntDifStep = () => { b6Check(relBC.differenceSize(relB30) === BS_WORDS); };
+    const cntDifAllocRes = allocLane('BitSet differenceSize >=2^31 word', cntDifStep, 2000);
+    const cntSymStep = () => { b6Check(relA.symmetricDifferenceSize(relBC) === BS_WORDS); };
+    const cntSymAllocRes = allocLane('BitSet symmetricDifferenceSize >=2^31 word', cntSymStep, 2000);
+
+    // BitSet B6a REVERSE CURSOR on 2^16 bits. prevSet: `from` walks every index [0, 2^16) (every
+    // bit width of every word) over two sets, each answer checked against a closed form:
+    //   revDeep  = bit 31 of every 32nd word (bits 1023, 2047, ... 65535): every data word read is
+    //              0x80000000, every _s1 word is 0x80000000 and both _s2 words are all-ones -- RAW
+    //              SUMMARY words >= 2^31 (ADDENDUM A2) -- and a miss climbs via _s2 / _s3 (deep).
+    //   revWidth = word w holds bit (w & 31): every msb width 0..31, every _s1 word all-ones.
+    // lastSet: 64 sets, set k's top word at 2047 - 31k holding bit (k & 31) (k >= 32: plus bit 31)
+    // over a low anchor at bit 1023 -- the top bit walks every width and many summary paths.
+    const revDeep = new BitSet(BS_BITS), revWidth = new BitSet(BS_BITS);
+    for (let k = 1023; k < BS_BITS; k += 1024) revDeep.set(k);
+    for (let w = 0; w < BS_WORDS; w++) revWidth.set((w << 5) + (w & 31));
+    let revFrom = 0;
+    const revPrevStep = () => {
+        revFrom = (revFrom + 1) & (BS_BITS - 1);
+        b6Check(revDeep.prevSet(revFrom) === ((revFrom + 1) & ~1023) - 1);
+        const w = revFrom >>> 5, b = (w << 5) + (w & 31);
+        b6Check(revWidth.prevSet(revFrom) === (b <= revFrom ? b : w === 0 ? -1 : ((w - 1) << 5) + ((w - 1) & 31)));
+    };
+    const revPrevAllocRes = allocLane('BitSet prevSet 2^16 walk', revPrevStep, 100000);
+    const revLast = [];
+    const revLastWant = new Int32Array(64);
+    for (let k = 0; k < 64; k++) {
+        const s = new BitSet(BS_BITS);
+        const tw = (BS_WORDS - 1) - 31 * k;
+        s.set(1023);
+        s.set((tw << 5) + (k & 31));
+        if (k >= 32) s.set((tw << 5) + 31);
+        revLast.push(s);
+        revLastWant[k] = (tw << 5) + (k >= 32 ? 31 : (k & 31));
+    }
+    let revK = 0;
+    const revLastStep = () => {
+        revK = (revK + 1) & 63;
+        b6Check(revLast[revK].lastSet() === revLastWant[revK]);
+    };
+    const revLastAllocRes = allocLane('BitSet lastSet 2^16 widths', revLastStep, 100000);
+
+    // BitSet B6a REVERSE CURSOR at 2^20+1 bits (_s3 has 2 words). rev20 = {31, n-1}: prevSet(n-1)
+    // hits in its own word; prevSet(n-2) misses and climbs via _s3 to word 0 (raw 0x80000000).
+    // rev20top = {31} only: lastSet() starts at the last word (i3 = 1, bit2 = 0) and runs the _s3
+    // TOP LOOP. (prevSet cannot reach the top loop at 2^20+1: that needs a scan start sw >= 2^15,
+    // i.e. a from-word past the last word; the 2^21 lane below covers prevSet's top loop.)
+    const REV20 = (1 << 20) + 1;
+    const rev20 = new BitSet(REV20), rev20top = new BitSet(REV20);
+    rev20.set(31); rev20.set(REV20 - 1);
+    rev20top.set(31);
+    const rev20Step = () => {
+        b6Check(rev20.prevSet(REV20 - 1) === REV20 - 1);
+        b6Check(rev20.prevSet(REV20 - 2) === 31);
+        b6Check(rev20top.lastSet() === 31);
+    };
+    const rev20AllocRes = allocLane('BitSet prevSet/lastSet 2^20+1', rev20Step, 100000);
+
+    // ADDENDUM A2: bit 31 in the RAW SUMMARY words at EVERY level. n = 2^21, one bit 1048575 =
+    // word 32767 bit 31 -> _s1[1023] = _s2[31] = _s3[0] = 0x80000000 (and the data word too).
+    // prevSet(n-1) and lastSet() both start in the last _s3 word and reach _s3[0] through the TOP
+    // LOOP, then descend through `_s2[31] | 0`, `_s1[1023] | 0` and `_w[32767] | 0`. Its proven
+    // teeth are the FINAL-word `| 0` in lastSet / prevSet (a dropped one fails the scav child here);
+    // a dropped `| 0` at a _lastWordTo summary read is an equivalent mutant on Node v26.8.2
+    // (_bitsetMsb32 is inlined into _lastWordTo there, so the raw word never crosses a call).
+    const REV21 = 1 << 21;
+    const rev21 = new BitSet(REV21);
+    rev21.set(1048575);
+    const rev21Step = () => {
+        b6Check(rev21.prevSet(REV21 - 1) === 1048575);
+        b6Check(rev21.lastSet() === 1048575);
+    };
+    const rev21AllocRes = allocLane('BitSet prevSet/lastSet 2^21 raw summary bit 31', rev21Step, 100000);
+
     // BitSet firstSet RETENTION gate (closes the blind spot that let a 1.4.0 probe ship: it
     // pushed String(_w[j]) into a module-level array whenever firstSet read a word >= 2^31).
     // The BitSet >=2^31-word bytes/op lane above MISSED that probe -- `raw` was a CONSTANT
@@ -763,6 +887,24 @@ async function main() {
     const bitRetGrowth = Math.max(0, brAfter - brBefore);
     const bitRetOk = bitRetGrowth < (1 << 20); // < 1 MiB retained across 2e6 firstSet calls
     if (brSink === 0x7fffffff) process.stderr.write(''); // keep brSink live (defeat dead-code elimination)
+
+    // BitSet REVERSE-CURSOR RETENTION gate (SPEC-B6a T5): the firstSet gate above, mirrored for
+    // lastSet / prevSet. The set is {31} at 2^16 bits, so both calls miss the last word, climb the
+    // summary, and read word 0 = 0x80000000 (a raw >= 2^31) every call. 1e6 rounds x 2 calls = 2e6
+    // calls; the live heap across a full GC must grow < 1 MiB (a per-call retained entry would be
+    // > 16 MB).
+    const rcRet = new BitSet(BS_BITS);
+    rcRet.set(31);
+    let rcSink = 0;
+    for (let w = 0; w < 100000; w++) rcSink = (rcSink + rcRet.lastSet() + rcRet.prevSet(BS_BITS - 1)) | 0; // warm + settle
+    globalThis.gc();
+    const rcBefore = process.memoryUsage().heapUsed;
+    for (let w = 0; w < 1000000; w++) rcSink = (rcSink + rcRet.lastSet() + rcRet.prevSet(BS_BITS - 1)) | 0;
+    globalThis.gc();
+    const rcAfter = process.memoryUsage().heapUsed;
+    const rcRetGrowth = Math.max(0, rcAfter - rcBefore);
+    const rcRetOk = rcRetGrowth < (1 << 20); // < 1 MiB retained across 2e6 lastSet / prevSet calls
+    if (rcSink === 0x7fffffff) process.stderr.write(''); // keep rcSink live (defeat dead-code elimination)
 
     // AliasTable hot path: a STATIC build-once Vose sampler, BUILT ONCE OUTSIDE the measured window
     // (the O(n) build is the disclosed co-headline, EXCLUDED from the per-op claim). The measured
@@ -1033,8 +1175,20 @@ async function main() {
     }
 
     // ---- phase 2b: GC budget over a long hot run --------------------------
+    // Settle BEFORE the window opens. Phase 2a runs for hundreds of ms without one event-loop
+    // turn, so V8 foreground tasks queued since then have not run yet. gc() + one awaited
+    // macrotask drains them HERE, so none of them first runs at the window's trailing await and
+    // finalizes a major GC inside the maxMajor-0 window.
+    globalThis.gc();
+    await new Promise((r) => setTimeout(r, 50));
+    // HARNESS RULE for this window: the harness itself must not allocate between start() and
+    // summary(). 2026-12-06 finding: a closure accumulator (SINK) that left int32 boxed a
+    // HeapNumber on every `+=`; those scavenges, not the code under test, let V8 start an
+    // incremental mark that finalized in-window. Accumulate as int32 (`SINK = (SINK + x) | 0`)
+    // and keep temporaries int32 (Math.imul, never a double product). maxMajor stays 0; the
+    // in-window minor count stays REPORTED, not gated.
     const gc = new GcProfiler().start();
-    const cb = () => { SINK += 1; };
+    const cb = () => { SINK = (SINK + 1) | 0; };
     let SINK = 0;
     for (let i = 0; i < HOT; i++) {
         step();
@@ -1083,16 +1237,16 @@ async function main() {
     }
     // MonoDeque fill (with dominated-pop churn) + forEach + O(1) clear cycles --
     // exercises the pop-loop, the front-only reads, the alloc-free scan, and clear.
-    const monoCb = (v) => { SINK += v === v ? 1 : 0; };
+    const monoCb = (v) => { SINK = (SINK + (v === v ? 1 : 0)) | 0; };
     for (let f = 0; f < 1024; f++) {
-        for (let k = 0; k < 512; k++) mono.push((k * 2654435761) & 0x7fffffff);
+        for (let k = 0; k < 512; k++) mono.push(Math.imul(k, 2654435761) & 0x7fffffff);
         mono.forEach(monoCb);
         mono.clear();
     }
     // MinStack fill (with running-extreme carry) + forEach (top->bottom) + O(1)
     // clear cycles -- exercises the carry compare, the alloc-free scan, and clear.
     for (let f = 0; f < 1024; f++) {
-        for (let k = 0; k < 512; k++) minStack.push((k * 2654435761) & 0x7fffffff);
+        for (let k = 0; k < 512; k++) minStack.push(Math.imul(k, 2654435761) & 0x7fffffff);
         minStack.forEach(cb);
         minStack.clear();
     }
@@ -1102,7 +1256,7 @@ async function main() {
     for (let f = 0; f < 1024; f++) {
         for (let k = 0; k < 512; k++) rand.add(k);
         rand.sample();
-        while (rand.size > 0) SINK += rand.removeRandom() >= 0 ? 1 : 0;
+        while (rand.size > 0) SINK = (SINK + (rand.removeRandom() >= 0 ? 1 : 0)) | 0;
         rand.forEach(cb);
         rand.clear();
     }
@@ -1110,9 +1264,9 @@ async function main() {
     // O(1) clear cycles -- exercises the bucket-forest surgery, the swap-remove
     // pointer fix-up, the alloc-free scan, and clear. The drain empties it each cycle.
     for (let f = 0; f < 1024; f++) {
-        for (let k = 0; k < 512; k++) { freq.add(k); freq.increment((k * 2654435761) & 511); }
+        for (let k = 0; k < 512; k++) { freq.add(k); freq.increment(Math.imul(k, 2654435761) & 511); }
         freq.forEach(cb);
-        while (freq.size > 0) SINK += freq.popMin() >= 0 ? 1 : 0;
+        while (freq.size > 0) SINK = (SINK + (freq.popMin() >= 0 ? 1 : 0)) | 0;
         freq.clear();
     }
     // BucketQueue fill (across a spread of priorities -> real bucket surgery) +
@@ -1122,10 +1276,10 @@ async function main() {
     // the low-priority band; the drain empties it each cycle.
     buck.clear(); // the hot loop left the cursor high; clear() resets it to 0 to re-prime low
     for (let f = 0; f < 1024; f++) {
-        for (let k = 0; k < 512; k++) buck.insert(k, (k * 2654435761) & 511);
+        for (let k = 0; k < 512; k++) buck.insert(k, Math.imul(k, 2654435761) & 511);
         for (let k = 0; k < 512; k++) buck.decreaseKey(k, 0); // relax all to priority 0 (>= cursor 0)
         buck.forEach(cb);
-        while (buck.size > 0) SINK += buck.extractMin() >= 0 ? 1 : 0;
+        while (buck.size > 0) SINK = (SINK + (buck.extractMin() >= 0 ? 1 : 0)) | 0;
         buck.clear();
     }
     // TimerWheel fill (all at delay 0 -> the single due slot) + forEach (dense scan) +
@@ -1167,19 +1321,19 @@ async function main() {
     // query sweep + O(1) clear cycles -- exercises the reverse/merge state machine, the alloc-free
     // scan, and clear (which resets positions + flip state, zeroes no store). clear() first so each
     // cycle starts empty and the 512-element fill re-runs the flip lifecycle from scratch.
-    const wfCb = (v) => { SINK += v === v ? 1 : 0; };
+    const wfCb = (v) => { SINK = (SINK + (v === v ? 1 : 0)) | 0; };
     for (let f = 0; f < 1024; f++) {
         wf.clear();
-        for (let k = 0; k < 512; k++) wf.push((k * 2654435761) & 0x7fffffff);
+        for (let k = 0; k < 512; k++) wf.push(Math.imul(k, 2654435761) & 0x7fffffff);
         wf.forEach(wfCb);
-        SINK += wf.query() | 0;
+        SINK = (SINK + (wf.query() | 0)) | 0;
     }
     // RingLog fill (past capacity -> real overwrite churn) + forEach scan + O(1) clear
     // cycles -- exercises the push-overwrite hot body, the alloc-free oldest->newest
     // scan, and clear. The 2*RL_CAP fill overwrites the whole buffer each cycle, so the
     // & MASK wrap and the head advance are both exercised; clear() zeroes nothing.
     for (let f = 0; f < 1024; f++) {
-        for (let k = 0; k < 512; k++) SINK += (ringLog.push((k * 2654435761) & 0x7fffffff) | 0);
+        for (let k = 0; k < 512; k++) SINK = (SINK + (ringLog.push(Math.imul(k, 2654435761) & 0x7fffffff) | 0)) | 0;
         ringLog.forEach(cb);
         ringLog.clear();
     }
@@ -1187,7 +1341,7 @@ async function main() {
     // clear cycles -- exercises the set insert/eviction hot body, the alloc-free dense-slot
     // scan, and clear. The 512-key fill stays well under the ceiling so no re-seed fires;
     // clear() zeroes the occupancy signal each cycle.
-    const cuckCb = (k, v) => { SINK += (k + v) | 0; };
+    const cuckCb = (k, v) => { SINK = (SINK + ((k + v) | 0)) | 0; };
     for (let f = 0; f < 1024; f++) {
         for (let k = 0; k < 512; k++) cuck.set(k + (f << 9), k);
         cuck.forEach(cuckCb);
@@ -1201,18 +1355,23 @@ async function main() {
         for (let k = 0; k < 512; k++) {
             const l = (k * 31) & (ST_LEN - 1);
             const r = l + (k & 255);
-            SINK += (sparseTable.query(l, r < ST_LEN ? r : ST_LEN - 1) | 0);
+            SINK = (SINK + (sparseTable.query(l, r < ST_LEN ? r : ST_LEN - 1) | 0)) | 0;
         }
     }
     // BitSet fill + forEach scan + bulk set-algebra + O(words) clear() cycles -- exercises the
     // per-bit set (summary-maintaining), the alloc-free ascending scan, the in-place or/and, and
     // the whole-set reset. clear() zeroes the data + summary in place, growing no store.
-    const bitCb = (idx) => { SINK += idx | 0; };
+    const bitCb = (idx) => { SINK = (SINK + (idx | 0)) | 0; };
     for (let f = 0; f < 512; f++) {
         for (let k = 0; k < 512; k++) bitset.set((k * 37) & (BS_BITS - 1));
         bitset.forEach(bitCb);
         bitA.and(bitB);
         bitA.or(bitB);
+        // B6a read-only surface inside the maxMajor-0 window: relations, counts, reverse cursor.
+        SINK = (SINK + (bitA.intersects(bitB) ? 1 : 0) + (bitA.isSubsetOf(bitB) ? 1 : 0) + (bitA.equals(bitB) ? 1 : 0)) | 0;
+        SINK = (SINK + bitA.intersectionSize(bitB) + bitA.unionSize(bitB) + bitA.differenceSize(bitB) +
+            bitA.symmetricDifferenceSize(bitB)) | 0;
+        SINK = (SINK + bitset.lastSet() + bitset.prevSet((f * 131) & (BS_BITS - 1))) | 0;
         bitset.clear();
     }
     await new Promise((r) => setTimeout(r, 50));
@@ -1442,16 +1601,22 @@ async function main() {
     }
 
     // ---- verdict + GATE line ----------------------------------------------
-    let lanesOk = LANES.length === 30;
+    // SPEC-B6a T5: 30 + 11 BitSet B6a lanes (3 relations + 4 counts + 4 reverse-cursor lanes).
+    let lanesOk = LANES.length === 41;
     let laneGate = '';
     for (let li = 0; li < LANES.length; li++) {
         const l = LANES[li];
         if (!l.ok) lanesOk = false;
         laneGate += (li === 0 ? '' : ' ') + (l.bytes === null ? 'null' : l.bytes) + ' B/op (' + l.name + ')';
     }
-    if (LANES.length !== 30) console.error('  alloc lane count ' + LANES.length + ' (expected 30)');
+    if (LANES.length !== 41) console.error('  alloc lane count ' + LANES.length + ' (expected 41)');
+    // Coverage floor pinned to the closed form: measureAllocs calls each step warmup (= iterations)
+    // + 8 batches x iterations = 9 x iters times; checks per step: 7 relation / count lanes x 1
+    // (iters 2000), prevSet 2^16 walk 2, lastSet 2^16 widths 1, 2^20+1 3, 2^21 2 (iters 100000).
+    const B6_EXPECT = (1 + 8) * (7 * 1 * 2000 + (2 + 1 + 3 + 2) * 100000); // 7326000
+    const b6BranchOk = b6Miss === 0 && b6Hit === B6_EXPECT; // every B6a lane answer matched, every step ran
     const ok = report.ok && trackedOk && live === 0 && leaks.length === 0 &&
-        findings.length === 0 && lanesOk && scavOk && ufBadBranchOk && rsGapBranchOk && bitRetOk && rsReseedOk && abOk;
+        findings.length === 0 && lanesOk && scavOk && ufBadBranchOk && rsGapBranchOk && bitRetOk && rcRetOk && b6BranchOk && rsReseedOk && abOk;
 
     console.log(
         'GATE leak=size ' + live + '/0 findings=' + findings.length +
@@ -1462,8 +1627,9 @@ async function main() {
         ' | scav max=' + scavMax + ' (' + scavMaxLane + ') limit<=' + SCAV_LIMIT + ' box=' + scavBox + '>=' + SCAV_BOX_MIN +
         ' | reseed=' + rsReseedBytes + '/' + rsReseedBound + ' B allocs=' + rsReseedAllocs + ' (CuckooMap forced re-seed)' +
         ' | bitRetGrowth=' + bitRetGrowth + ' B' +
+        ' | rcRetGrowth=' + rcRetGrowth + ' B' +
         ' | ' + (ok ? 'ok' : 'FAIL') +
-        ' (tracked=' + trackedMid + ' sink=' + SINK + ' rlSink=' + rlSink + ' cuSink=' + cuSink + ' stSink=' + stSink + ' bsSink=' + bsSink + ' bhSink=' + bhSink + ' brSink=' + brSink + ' atSink=' + atSink + ' wfSink=' + wfSinkF[0] + ' wfMinSink=' + wfMinSinkF[0] + ' wfMinPreSink=' + wfMinPreSinkF[0] + ' rsRankSink=' + rsRankSink + ' rsSelSink=' + rsSelSink + ' rsGapSink=' + rsGapSink + ' efAccSink=' + efAccSink + ' efNextSink=' + efNextSink + ' rvAddSink=' + rvAddSink + ' rvGetSink=' + rvGetSink + ' wfuSink=' + wfuSink + ' ufBadHit=' + ufBadHit + ' ufBadMiss=' + ufBadMiss + ' abGrowth=' + abDelta + ')');
+        ' (tracked=' + trackedMid + ' sink=' + SINK + ' rlSink=' + rlSink + ' cuSink=' + cuSink + ' stSink=' + stSink + ' bsSink=' + bsSink + ' bhSink=' + bhSink + ' brSink=' + brSink + ' rcSink=' + rcSink + ' b6Hit=' + b6Hit + ' b6Miss=' + b6Miss + ' atSink=' + atSink + ' wfSink=' + wfSinkF[0] + ' wfMinSink=' + wfMinSinkF[0] + ' wfMinPreSink=' + wfMinPreSinkF[0] + ' rsRankSink=' + rsRankSink + ' rsSelSink=' + rsSelSink + ' rsGapSink=' + rsGapSink + ' efAccSink=' + efAccSink + ' efNextSink=' + efNextSink + ' rvAddSink=' + rvAddSink + ' rvGetSink=' + rvGetSink + ' wfuSink=' + wfuSink + ' ufBadHit=' + ufBadHit + ' ufBadMiss=' + ufBadMiss + ' abGrowth=' + abDelta + ')');
 
     if (!ok) {
         if (!trackedOk) console.error('  vacuous: tracker held ' + trackedMid + ' instances (expected > 0)');
@@ -1477,6 +1643,8 @@ async function main() {
         if (!ufBadBranchOk) console.error('  UnionFind bad-id branch hit=' + ufBadHit + ' miss=' + ufBadMiss + ' -- every bad id must answer -1 / 0 / false at 0 B/op');
         if (!rsGapBranchOk) console.error('  RankSelect select gappy (binary branch) branchOk=' + rsGapBranchOk + ' bracket1=' + rsGapBracket1 + ' bracket0=' + rsGapBracket0);
         if (!bitRetOk) console.error('  retain ' + bitRetGrowth + ' B heap growth over 2e6 BitSet firstSet calls (>= 2^31 word); limit ' + (1 << 20) + ' B -- a firstSet must retain nothing');
+        if (!rcRetOk) console.error('  retain ' + rcRetGrowth + ' B heap growth over 2e6 BitSet lastSet / prevSet calls (>= 2^31 word); limit ' + (1 << 20) + ' B -- the reverse cursor must retain nothing');
+        if (!b6BranchOk) console.error('  BitSet B6a lane answers hit=' + b6Hit + ' miss=' + b6Miss + ' -- every relation / count / reverse-cursor step must match its closed form');
         if (!rsReseedOk) console.error('  reseed forced=' + rsReseedForced + ' bytes=' + rsReseedBytes + ' bound=' + rsReseedBound + ' allocs=' + rsReseedAllocs + ' integrity=' + rsReseedIntegrity + ' -- the forced CuckooMap re-seed must fire, allocate > 0, stay bounded (<= 2 x (cap+1) x 8), and keep every key');
         if (!abOk) console.error('  arrayBuffers growth ' + abDelta + ' (expected <= 0)');
         process.exitCode = 1;

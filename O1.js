@@ -3703,7 +3703,7 @@ function _bitsetCtz32(x) {
 
 /** Index of the HIGHEST set bit of a NONZERO int32 / uint32 (the reverse-cursor twin of _bitsetCtz32). */
 function _bitsetMsb32(x) {
-    // Callers pass int32-aliased masks (w | 0) so x stays a Smi; clz32 applies ToUint32: exact.
+    // Callers pass int32-aliased masks (w | 0) so x stays a Smi on Node; clz32 applies ToUint32: exact.
     return 31 - Math.clz32(x);
 }
 
@@ -3720,20 +3720,24 @@ function _bitsetPopcount32(x) {
  * Uint32 words (N >> 32), the suite's canonical membership / flag structure for visited sets,
  * dirty masks, replay windows, and permission bitmaps at scale. The fourteenth member.
  *
- * Per-bit test / set / clear / toggle are `words[i >>> 5]` + one mask op -- ONE load, ONE
+ * Per-bit test / set / unset / toggle are `words[i >>> 5]` + one mask op -- ONE load, ONE
  * store, no branch past the range guard, no allocation: WORST-CASE O(1) (the flat per-bit line
  * IS the claim -- BitSet joins the worst-case cohort SparseSet / RandomSet / RingLog /
- * SparseTable, so there is NO max-single-op line). firstSet / nextSet are WORST-CASE O(1) via a
+ * SparseTable, so there is NO max-single-op line). firstSet / nextSet and their reverse twins
+ * lastSet / prevSet (a mirrored <= 31-word top scan + clz32 descent) are WORST-CASE O(1) via a
  * 3-LEVEL popcount SUMMARY (fan-out 32): each summary bit records whether the word below it is
  * non-empty, so find-first is a FIXED <= 32-word top scan + a 3-hop clz32/ctz32 descent
  * (L3 -> L2 -> L1 -> data), never an O(words) scan. The summary is kept coherent after every
- * set / clear / toggle (a word transitioning empty<->non-empty propagates up only while the
+ * set / unset / toggle (a word transitioning empty<->non-empty propagates up only while the
  * level below flips 0<->non-0) AND rebuilt after every bulk op.
  *
- * Bulk set-algebra (and / or / xor / andNot, in place, capacity-match-or-throw) + popcount /
- * setAll / clear / forEach / iterate are O(words) -- a DISCLOSED CO-HEADLINE (the same shape as
- * SparseTable's O(n log n) build), NOT part of the per-bit O(1) claim, and STILL 0 B/op (they
- * write into the existing words, allocating nothing -- the torture gate checks the allocation
+ * Bulk set-algebra (and / or / xor / andNot, in place, capacity-match-or-throw) + the read-only
+ * relations intersects / isSubsetOf / equals (summary-guided, EARLY EXIT at the first deciding
+ * word) + the four counts intersectionSize / unionSize / differenceSize / symmetricDifferenceSize
+ * (one flat popcount pass, no temporary set) + popcount / setAll / clear / forEach / iterate are
+ * O(words) -- a DISCLOSED CO-HEADLINE (the same shape as SparseTable's O(n log n) build), NOT part
+ * of the per-bit O(1) claim, and STILL 0 B/op (the bulk ops write into the existing words, the
+ * relations and counts only read, allocating nothing -- the torture gate checks the allocation
  * claim (0 B/op) separately from the O(words) time claim).
  *
  * NON-OVERLAP (settled by the 2026-09-22 audit): BitSet is the MULTI-WORD, arbitrary-N
@@ -3744,10 +3748,12 @@ function _bitsetPopcount32(x) {
  * precedent). Membership / flags only -- it must never drift into scheduling.
  *
  * Fail closed: the constructor throws [lite-o1] (BEFORE any store is allocated) on a non-integer
- * / < 1 / > 2^25 / NaN capacity; set / clear / toggle throw [lite-o1] on an out-of-range index;
- * and / or / xor / andNot throw [lite-o1] on a capacity mismatch. NEVER-throw QUERIES: test
- * returns false and firstSet / nextSet return -1 on a bad / absent index (the family "queries
- * never throw" law -- like has / peek / get). null is not zero: `(i >>> 0) !== i` rejects a
+ * / < 1 / > 2^25 / NaN capacity; set / unset / toggle throw [lite-o1] on an out-of-range index;
+ * and / or / xor / andNot and the 7 two-set methods (intersects / isSubsetOf / equals /
+ * intersectionSize / unionSize / differenceSize / symmetricDifferenceSize) throw [lite-o1] on a
+ * non-BitSet or a capacity mismatch. NEVER-throw QUERIES: test returns false and firstSet /
+ * nextSet / lastSet / prevSet return -1 on a bad / absent index (the family "queries never
+ * throw" law -- like has / peek / get). null is not zero: `(i >>> 0) !== i` rejects a
  * negative / fractional / non-uint32 index, and the typeof guard runs FIRST so a Symbol / BigInt
  * never reaches the coercing `>>>`.
  */
