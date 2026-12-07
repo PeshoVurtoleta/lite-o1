@@ -67,14 +67,16 @@ RingLog).
 - `BitSet` -- class. A zero-GC, FIXED-capacity, WORST-CASE O(1) multi-word dense bitset over MANY
   Uint32 words (N >> 32) -- the canonical membership / flag structure for visited sets, dirty
   masks, replay windows, permission bitmaps at scale. test() / set() / unset() / toggle() are
-  worst-case O(1) per-bit (one word load + one mask op); firstSet() / nextSet() are worst-case
-  O(1) via a 3-LEVEL popcount summary (fan-out 32; a fixed <= 32-word top scan + a 3-hop
+  worst-case O(1) per-bit (one word load + one mask op); firstSet() / nextSet() / lastSet() /
+  prevSet() are worst-case O(1) via a 3-LEVEL popcount summary (fan-out 32; a fixed <= 32-word top scan + a 3-hop
   clz32/ctz32 descent, never an O(words) scan). Bulk and()/or()/xor()/andNot() (in place,
-  capacity-match-or-throw) + popcount()/setAll()/clear()/forEach()/iterate are O(words) -- a
-  DISCLOSED co-headline, NOT the per-bit claim, and still 0 B/op. NON-OVERLAP: BitSet is the
+  capacity-match-or-throw) + the read-only relations intersects()/isSubsetOf()/equals() and counts
+  intersectionSize()/unionSize()/differenceSize()/symmetricDifferenceSize() (same-capacity-or-throw)
+  + popcount()/setAll()/clear()/forEach()/iterate are O(words) -- a DISCLOSED co-headline, NOT the
+  per-bit claim, and still 0 B/op. NON-OVERLAP: BitSet is the
   MULTI-WORD structure; @zakkster/lite-fastbit32 stays the single 32-flag word and
   @zakkster/lite-scheduler's FastBitScheduler the bit-bucket scheduler (design-parity only, ZERO
-  runtime dep). Fixed capacity, fail closed at construction; test/firstSet/nextSet never throw.
+  runtime dep). Fixed capacity, fail closed at construction; test/firstSet/nextSet/lastSet/prevSet never throw.
 - `AliasTable` -- class. A zero-GC, WORST-CASE O(1) STATIC Vose weighted sampler -- the suite's
   SECOND static build-once / immutable member and the WEIGHTED complement to RandomSet's uniform
   draw. Build a table from a fixed weight vector ONCE (an O(n) precompute), then sample() draws an
@@ -1031,8 +1033,8 @@ honest co-headline (measured OUTSIDE the timed query op, like every member's con
   FIXED top scan). Summary overhead ~ n/1024 words. Every index stays below 2^31 -> SMI-safe,
   no boxing on the hot path.
 
-Hot surface (per-bit test / set / unset / toggle + firstSet / nextSet are all WORST-CASE
-O(1), zero allocation):
+Hot surface (per-bit test / set / unset / toggle + firstSet / nextSet / lastSet / prevSet are all
+WORST-CASE O(1), zero allocation):
 
 - test(i) -> boolean     True iff bit i is set. One word load + one mask test, no branch past the
                          guard. A bad index (negative, fractional, NaN, null, Symbol, BigInt, or
@@ -1051,15 +1053,33 @@ O(1), zero allocation):
                          O(words) scan). Never throws. -1 is the "no set bits" sentinel.
 - nextSet(from) -> index|-1  The lowest set bit index >= from, or -1. WORST-CASE O(1). A bad from
                          (non-number, non-uint32, or >= capacity) returns -1 and NEVER throws.
+- lastSet() -> index|-1  The highest set bit index, or -1 if none. WORST-CASE O(1) via the summary
+                         (the mirror of firstSet: a <= 31-word top scan + a 3-hop clz32 descent).
+                         Never throws.
+- prevSet(from) -> index|-1  The highest set bit index <= from (from is INCLUSIVE), or -1.
+                         WORST-CASE O(1). A bad from (non-number, non-uint32, or >= capacity)
+                         returns -1 and NEVER throws; it does NOT clamp to lastSet().
 
 Bulk + reset surface (O(words) -- a DISCLOSED co-headline, NOT the per-bit claim; each is still
-0 B/op, writing into the existing words -- the torture gate proves the allocation claim
-separately from the O(words) time claim):
+0 B/op, writing into the existing words or, for the read-only relations and counts, reading only --
+the torture gate proves the allocation claim separately from the O(words) time claim):
 
 - and(other) / or(other) / xor(other) / andNot(other) -> this  In-place set-algebra between two
                          SAME-capacity BitSets. Fail closed: a non-BitSet or a capacity mismatch
                          throws [lite-o1]. Each REBUILDS the summary (a stale summary after a
                          bulk write would be a silent firstSet corruption).
+- intersects(other) / isSubsetOf(other) / equals(other) -> boolean  Read-only relations,
+                         summary-guided, EARLY EXIT at the first deciding word, O(words) worst
+                         case, 0 B/op. isSubsetOf reads "this is a subset of other". equals relies
+                         on the summary being coherent with the data (a class invariant).
+                         Self-aliasing is safe.
+- intersectionSize(other) / unionSize(other) / differenceSize(other) /
+  symmetricDifferenceSize(other) -> number  |this AND other| / |this OR other| /
+                         |this AND NOT other| / |this XOR other|. Read-only, ONE flat popcount
+                         pass, O(words), 0 B/op, no temporary set.
+- All seven two-set methods above fail closed like the bulk ops: a non-BitSet or a capacity
+                         mismatch throws a RangeError [lite-o1] (the same other-set check), and
+                         nothing is written.
 - popcount() -> number   Number of set bits (a full word scan). `size` getter is an alias.
 - setAll() -> this       Set every bit in [0, capacity); bits beyond capacity stay 0. Rebuilds
                          the summary.
@@ -1083,8 +1103,9 @@ Membership / flags only -- it never drifts into scheduling.
 
 Worst-case honesty: like SparseSet / RandomSet / RingLog / SparseTable, every per-bit op is
 WORST-CASE O(1) (a fixed word load + mask op, never a run), and firstSet / nextSet are
-WORST-CASE O(1) via the summary -- so the witness prints NO MAX-single-op line; the flat per-bit
-line IS the claim. The O(words) bulk ops are the honest co-headline (like SparseTable's build).
+WORST-CASE O(1) via the summary (so are lastSet / prevSet) -- so the witness prints NO
+MAX-single-op line; the flat per-bit line IS the claim. The O(words) bulk ops, relations and
+counts are the honest co-headline (like SparseTable's build).
 
 ## AliasTable
 
@@ -1492,11 +1513,13 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
   O(1); the build cost is the honest co-headline, not a per-op spike).
 - BitSet valid nbits: integer in [1, 2^25]; bits are [0, nbits). FIXED capacity, no growth. Per-bit
   test / set / unset / toggle are WORST-CASE O(1) (one word load + one mask op past the guard);
-  firstSet / nextSet are WORST-CASE O(1) via a 3-level popcount summary (fan-out 32; a fixed
+  firstSet / nextSet / lastSet / prevSet are WORST-CASE O(1) via a 3-level popcount summary (fan-out 32; a fixed
   <= 32-word top scan + a 3-hop clz32/ctz32 descent, never an O(words) scan). Fail closed on the
   MUTATORS (set / unset / toggle throw [lite-o1] on an out-of-range index; null is never
-  coerced to bit 0), ABSENT on the QUERIES (test returns false, firstSet / nextSet return -1;
-  never throw). Bulk and / or / xor / andNot (in place, same-capacity-or-throw) + popcount / setAll
+  coerced to bit 0), ABSENT on the QUERIES (test returns false, firstSet / nextSet / lastSet / prevSet
+  return -1; never throw). Bulk and / or / xor / andNot (in place, same-capacity-or-throw) + the
+  read-only relations intersects / isSubsetOf / equals and counts intersectionSize / unionSize /
+  differenceSize / symmetricDifferenceSize (same-capacity-or-throw) + popcount / setAll
   / clear() (whole-set reset) are O(words) -- a DISCLOSED co-headline (like SparseTable's build),
   NOT the per-bit claim, and still 0 B/op. unset(i) clears a single bit; clear() takes NO argument
   and resets the whole set (a bad-index unset THROWS, never a silent wipe -- fail closed). -0
@@ -1538,13 +1561,16 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 
 ## Scripts
 
-- npm test           -- 905 node:test cases (contract + boundary + differential fuzz).
+- npm test           -- 969 node:test cases (contract + boundary + differential fuzz).
 - npm run test:types -- tsc --noEmit against O1.d.ts.
 - npm run torture    -- lite-leak + lite-gc-profiler: 0 B/op, 0 major GC, leak-free, plus a
-                        scavenge-count lane (max of two windows <= 2 minor GCs; 30 lanes; WindowFoldMinFracPre
+                        scavenge-count lane (max of two windows <= 2 minor GCs; 41 lanes; WindowFoldMinFracPre
                         gated; WindowFoldMinFrac REPORTED, KNOWN CALL-BOUNDARY). maxPauseMs is REPORTED, not gated.
 - npm run torture:controls -- control arms: each torture gate is proven able to fail.
 - npm run torture:d8 -- pointer-compressed d8 scavenge lane (D8 SKIP, exit 0, without one).
+                        Includes a BitSet window (relations, counts, reverse cursor): inlined 0 scavenges
+                        per 1e6 ops (gate <= 2); the no-inlining control reads 2561 (floor >= 2).
+                        DETERMINISTIC; node v26.8.2, 2026-12-07.
 - npm run witness    -- O(1) throughput-invariance harness + foils + flatness gate.
 - npm run test:perf  -- lite-perf-gate hard zero-alloc scavenge-scaling gate.
 - npm run verify     -- the publish gate: test, test:types, torture, torture:controls,

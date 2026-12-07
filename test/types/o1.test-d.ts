@@ -531,6 +531,59 @@ bs.set('3');
 // @ts-expect-error -- and takes a BitSet.
 bs.and(5);
 
+// B6a: read-only relations -> boolean, counts -> number, reverse cursor -> number.
+const bsRelInter: boolean = bs.intersects(other);
+const bsRelSub: boolean = bs.isSubsetOf(other);
+const bsRelEq: boolean = bs.equals(other);
+const bsCntInter: number = bs.intersectionSize(other);
+const bsCntUnion: number = bs.unionSize(other);
+const bsCntDiff: number = bs.differenceSize(other);
+const bsCntSym: number = bs.symmetricDifferenceSize(other);
+const bsLast: number = bs.lastSet();
+const bsPrev: number = bs.prevSet(4);
+void bsRelInter; void bsRelSub; void bsRelEq; void bsCntInter; void bsCntUnion;
+void bsCntDiff; void bsCntSym; void bsLast; void bsPrev;
+
+// @ts-expect-error -- intersects needs an argument.
+bs.intersects();
+// @ts-expect-error -- intersects takes a BitSet.
+bs.intersects(5);
+// @ts-expect-error -- isSubsetOf needs an argument.
+bs.isSubsetOf();
+// @ts-expect-error -- isSubsetOf takes a BitSet.
+bs.isSubsetOf(new Uint32Array(4));
+// @ts-expect-error -- equals needs an argument.
+bs.equals();
+// @ts-expect-error -- equals takes a BitSet.
+bs.equals(5);
+// @ts-expect-error -- intersectionSize needs an argument.
+bs.intersectionSize();
+// @ts-expect-error -- intersectionSize takes a BitSet.
+bs.intersectionSize(new Uint32Array(4));
+// @ts-expect-error -- unionSize needs an argument.
+bs.unionSize();
+// @ts-expect-error -- unionSize takes a BitSet.
+bs.unionSize(5);
+// @ts-expect-error -- differenceSize needs an argument.
+bs.differenceSize();
+// @ts-expect-error -- differenceSize takes a BitSet.
+bs.differenceSize(new Uint32Array(4));
+// @ts-expect-error -- symmetricDifferenceSize needs an argument.
+bs.symmetricDifferenceSize();
+// @ts-expect-error -- symmetricDifferenceSize takes a BitSet.
+bs.symmetricDifferenceSize(5);
+// @ts-expect-error -- prevSet takes a number.
+bs.prevSet('4');
+// @ts-expect-error -- prevSet needs an argument.
+bs.prevSet();
+// @ts-expect-error -- lastSet takes no argument.
+bs.lastSet(1);
+// @ts-expect-error -- intersects returns boolean, not a BitSet.
+const bad1: BitSet = bs.intersects(other);
+void bad1;
+// @ts-expect-error -- intersectionSize returns a number, it is not chainable.
+bs.intersectionSize(other).and(other);
+
 // --- AliasTable ------------------------------------------------------------
 
 // Constructor: weights required (Array or numeric TypedArray); seed optional.

@@ -138,3 +138,81 @@ Set foil flatness < BitSet flatness. MEASURED (node test/witness.mjs, sizes 1e4/
   the `VERSION` bump; the prior thirteen members stay BYTE-IDENTICAL (a pure-append diff).
 - Remaining post-1.0 work: AliasTable (Vose weighted sampling, member #15, v1.5.0) rides the
   SparseTable static-member precedent (ADR 0018); SlotPool remains queued.
+
+## Addendum 2026-12-07 -- relations, counts and the reverse cursor (B6a)
+
+Nine methods join `BitSet` (the roster stays at twenty-one; B6a is MINOR, additive; not released yet):
+`intersects` / `isSubsetOf` / `equals`, `intersectionSize` / `unionSize` / `differenceSize` /
+`symmetricDifferenceSize`, and `lastSet` / `prevSet`. Rulings (maintainer, 2026-12-06 unless dated; verbatim in
+`.handoff/PROPOSAL-bitset.md` section 7):
+
+- Q-REL: relations are `intersects` / `isSubsetOf` / `equals`, early exit, summary-guided. Rejected: FastBit1024's
+  `hasAny` / `hasAll` names; none for now.
+- Q-CNT: all four counts, read-only, one pass, 0 B/op. Rejected: only two; none.
+- Q-XSZ (2026-11-22): the XOR count is `symmetricDifferenceSize` (the Hamming distance).
+- Q-CAP: a non-BitSet or a capacity mismatch throws RangeError `[lite-o1]` through `_matchOrThrow`, the check
+  `and` / `or` / `xor` / `andNot` use. Rejected: FastBit1024's rule (capacities may differ); relations returning
+  false on a mismatch.
+- Q-REV: `lastSet()` / `prevSet(from)`, `from` inclusive; a bad `from` (including `from >= capacity`) returns -1
+  and never throws (the `nextSet` contract). Rejected: clamping to `lastSet()`; hold for a consumer.
+- Q-L1: keep today's `forEach`. A word-local loop changes callback-mutation visibility (bits {1, 5, 9}: unset 5
+  at i = 1 visits [1, 9] today, [1, 5, 9] word-local), so adopting it needs its own ruling. Rejected: adopt now;
+  drop the lead.
+- Q-CLEAR: `firstClear` / `nextClear` stay held. Rejected: an opt-in "not full" summary flag.
+- Q-ORDER / Q-RELMAP: B6a now (MINOR 1.13.0), then B5 (a patch), then B6b (a later MINOR). Rejected: B5 first;
+  all of B6 now; hold B6a until B6b.
+
+### Summary-guided relations, flat counts
+
+The relations descend `_s3` -> `_s2` -> `_s1` -> data only where the summaries allow and stop at the first
+deciding word; the counts are one flat pass like `popcount()`. Element reads per call, flat / summary-guided,
+n = 2^20 + 1 (W = 32,769 words; PROPOSAL section 4 R1.1, DETERMINISTIC counts, one run, node v26.8.2): `intersects`
+sparse-sparse 65,538 / 56, full-sparse 1,038 / 8; `isSubsetOf` sparse-full 65,538 / 308; `equals` sparse-sparse
+1,038 / 2. SG loses where the flat loop exits at word 0: `intersects` dense-dense reads 2 flat vs 8 SG, a fixed
++6 (one pair per summary level) that does not grow with n. The worst cases (disjoint dense / equal sets) cost
++3.2% reads (n = 2^25 disjoint: 2,097,152 -> 2,164,800). Why SG anyway: the early-exit cases are orders of
+magnitude cheaper and the loss is a constant. `equals` trusts summary coherence (a class invariant, gated by the
+BitSetCidf lane); no `this === other` shortcut exists, so self-aliasing runs the normal path (it only reads).
+All seven are O(words) worst case, the disclosed co-headline, outside the per-bit O(1) claim.
+
+### Reverse-cursor read bounds (DETERMINISTIC, `test/BitSetB6a.test.js`)
+
+Counting Proxies over adversarial (single-bit position x `from`) grids: `prevSet` reads <= 3 / 5 / 7 / 38 and
+`lastSet` <= 4 / 5 / 5 / 37 elements at n = 1025 / 32769 / 2^20+1 / 2^25 (`nextSet`, counted the same way in
+the B4 research burst, read 5 / 7 / 8 / 38: PROPOSAL section 4 R1.2, one run, not gated by this test). The
+2^25 figure is the <= 31-word top scan. At 2^20+1 (`_s3` has 2 words) a `prevSet` cannot reach the top loop
+(its scan starts at word (from >>> 5) - 1 <= 32767, inside `_s3` word 0; `lastSet()` does reach it there); the
+2^21 torture lane and qa's 2^25 structured sets do. A qa set caught an ascending `_lastWordTo` top scan that
+passed the 30 H1 tests, the torture lanes and the d8 window.
+
+### The `| 0` rule (SPEC-B6a addendum A1; REPORTED, B1 review)
+
+In new code every word argument reaching `_bitsetCtz32` / `_bitsetMsb32` / `_bitsetPopcount32` is int32 (`| 0`
+on raw `Uint32Array` reads); a word >= 2^31 passed raw to a helper V8 does not inline boxes a HeapNumber per
+call. Measured without it (node v26.8.2): the reverse path boxed (`prevSet` on {31} 16 B/op; raw words at every
+level 64 / 80 B/op) while the forward mirror read 0.01-0.06 B/op. Existing bodies (`firstSet`, `nextSet`,
+`_firstWordFrom`) stay byte-identical. A review mutant dropping the six SUMMARY-level `| 0` survives Node's
+default-flag torture child BY DESIGN (the helpers inline there) and shows only in a scav child run with inlining
+off (REPORTED review probe: 14-15 and 91-92 scavenges vs 0 pristine); that probe is not a committed gate.
+
+### The d8 decision (A3 "Extend now", 2026-12-06)
+
+`npm run torture:d8` gains a 'bitset' window that gives band-valued (>= 2^30) helper arguments at every summary
+level. Inlined: 0 scavenges per 1e6 ops (gate <= 2). `--no-turbo-inlining`: 2561 (the blindness floor >= 2: the
+window must be able to see a box). Review mutants read 66, 137 and 354 and each fails the gate (mutA marks
+`_bitsetMsb32` never-optimized; mutB routes `unionSize`'s word through an array slot). DETERMINISTIC.
+
+### The phase-2b torture window (2026-12-07 "Harness-only"; D-RES "Accept as reported")
+
+A flake (about 1 run in 30, `gc major=1`, also on the 1.12.2 files) was the harness's own closure accumulator
+leaving int32. The fix touches `test/torture.mjs` only (int32 `SINK`, `Math.imul` temporaries, `gc()` + settle
+before `start()`); 60 of 60 traced runs then show 0 scavenges in the window (REPORTED, shared host, load1
+1.40-5.12). maxMajor 0 stays the gate; the in-window minor count stays REPORTED. Declined: a "minor 0" gate and a
+smaller window. A one-time first-call garbage residue (0.46-0.65 MB in each of three blocks) stays, REPORTED, its
+mechanism INFERRED (NIL-sentinel loads boxing below the optimizing tiers); accepted as reported, with no
+pre-window warm-up. `minor > 0` on the GATE line is the harness-regression signal.
+
+### Out of scope here
+
+`copy` / `clone`, `addRange` / `removeRange`, the image (`saveInto` / `loadFrom` / `serialize` / `deserialize`)
+and `imageLength` are B6b, a later MINOR after B5. `firstClear` / `nextClear` stay held (Q-CLEAR).

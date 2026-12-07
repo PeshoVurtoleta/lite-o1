@@ -773,7 +773,7 @@ reproduces it under `quiet-lock.mjs`.
 | id | item | where (checked 2026-10-18 at 1.11.1) | size | SETTLE FIRST |
 | --- | --- | --- | --- | --- |
 | **P1** | CuckooMap stamped clear: O(capacity) -> O(1) | `O1.js:3165` (`_occ = new Uint8Array(total)`), `:3326` (`clear() { this._occ.fill(0); ... }`) | tiny | the hot-path cost of `_stamp[i] === _epoch` against `_occ[i] === 1` (A/B, STATISTICAL tier) |
-| **P2** | BitSet summary-guided clear: O(W) -> O(non-empty words + summary) | `O1.js:3827-3833` (`clear()` fills `_w`, `_s1`, `_s2`, `_s3`) | tiny | none |
+| **P2** | BitSet summary-guided clear: O(W) -> O(non-empty words + summary) | `O1.js:3849-3855` (`clear()` fills `_w`, `_s1`, `_s2`, `_s3`) | tiny | none |
 | **P3** | Cache-tier disclosure curve: random-key ns/op per member and size, labelled by memory tier | witness output + benchmark v3 tier labels | small | the wording change for "witnesses its constant" in README / GUIDE |
 
 ### P1 -- CuckooMap stamped clear
@@ -858,12 +858,16 @@ lands in sibling packages.
 roster stays CLOSED at twenty-one. P4-P6 are internal (no new API); Q2 is an API addition, so it is
 a decision. Sequencing as section 9 (lite-signal 1.6.0 first).
 
-| id | item | where (checked 2026-11-01 at 1.11.3) | size | SETTLE FIRST |
+**Status 2026-12-07:** Q2 is RULED (2026-12-06, Q-REV) and IN TREE as part of B6a (c78f371 + 855604a); B6a
+ships as MINOR 1.13.0 (ruled), in tree, not released. P4-P6 are still not scheduled: they are B5 (a patch
+after B6a, Q-ORDER / Q-RELMAP). Q3 (the 2026-11-12 "BitSet counting forms" note below) is also in tree; Q4 stays held (Q-CLEAR).
+
+| id | item | where (checked 2026-11-01 at 1.11.3; O1.js line numbers re-pinned 2026-12-07 at HEAD 855604a) | size | SETTLE FIRST |
 | --- | --- | --- | --- | --- |
-| **P4** | `_s4` root scalar over `_s3` (FastBit1024 `_active` parity) | `_firstWordFrom` top loop `O1.js:4055`; `_markNonEmpty` / `_markEmpty` `:3993-4024`; `_rebuildSummary` `:4071` | tiny | none |
-| **P5** | O(1) `size` via an `_n` counter (FastBit1024 `_n` parity) | `get size()` `:3766`; `set` / `unset` / `toggle` `:3789-3857`; bulk ops `:3893-3943` | small | the `set` hot-path cost (A/B, STATISTICAL tier) |
-| **P6** | summary-guided bulk ops: `and` / `andNot` walk this set's non-empty words, `or` / `xor` walk the other's, summaries patched incrementally | `:3893-3943`, `_rebuildSummary` `:4071` | medium | worth it only for sparse operands; same worst case |
-| **Q2** | `lastSet()` / `prevSet(from)`: the mirror of firstSet / nextSet (FastBit32 `prevSetBit` parity) | new methods | small | **maintainer decision** (API addition to a closed member; no hot-path tax) |
+| **P4** | `_s4` root scalar over `_s3` (FastBit1024 `_active` parity) | `_firstWordFrom` top loop `O1.js:4272`; `_markNonEmpty` / `_markEmpty` `:4210-4236`; `_rebuildSummary` `:4334` | tiny | none |
+| **P5** | O(1) `size` via an `_n` counter (FastBit1024 `_n` parity) | `get size()` `:3787`; `set` / `unset` / `toggle` `:3810-3872`; bulk ops `:3946-3994` | small | the `set` hot-path cost (A/B, STATISTICAL tier) |
+| **P6** | summary-guided bulk ops: `and` / `andNot` walk this set's non-empty words, `or` / `xor` walk the other's, summaries patched incrementally | `:3946-3994`, `_rebuildSummary` `:4334` | medium | worth it only for sparse operands; same worst case |
+| **Q2** | `lastSet()` / `prevSet(from)`: the mirror of firstSet / nextSet (FastBit32 `prevSetBit` parity) | new methods | small | **RULED 2026-12-06 (Q-REV), IN TREE (c78f371 + 855604a), MINOR 1.13.0, not released** (was: maintainer decision) |
 
 ### P4 -- a one-word root over `_s3`
 
@@ -901,6 +905,10 @@ a decision. Sequencing as section 9 (lite-signal 1.6.0 first).
 - `lastSet()` / `prevSet(from)` with the same bounded descent (after P4: <= 9 reads). Returns -1 on
   a bad / absent index and never throws (the query contract). No upkeep cost. Name a consumer, or
   accept it for symmetry.
+- **RULED 2026-12-06 (Q-REV) and IN TREE (c78f371 + 855604a); ships as MINOR 1.13.0 (not released yet).**
+  SUPERSEDED 2026-12-07: the "<= 9 reads after P4" estimate. The gated bounds hold WITHOUT P4: prevSet
+  worst <= 3 / 5 / 7 / 38 element reads and lastSet worst <= 4 / 5 / 5 / 37 at n = 1025 / 32769 / 2^20+1 /
+  2^25 (DETERMINISTIC, counting-Proxy tests in test/BitSetB6a.test.js).
 
 **Rejected:** a facade that swaps BitSet <-> lite-loglogn StratifiedBitset by density (both
 preallocate O(nbits / 32), so a swap saves nothing and allocates after construction).
@@ -919,11 +927,11 @@ assertRange / assertSorted. Status: 1.0.0 NOT released yet (its P3: the STATISTI
 green nightly CI come first). Inventory and plan: ../LiteBisect/ROADMAP.md sections 2 and 8 (P2 adoption).
 
 Sites here (LiteBisect inventory 2026-11-10; re-checked 2026-11-12):
-- RankSelect (O1.js:5455): upper bound on a Uint32Array, with a linear scan in front for hi - lo <= 16.
+- RankSelect.select1 (O1.js:5726-5733): upper bound on a Uint32Array, with a linear scan in front for hi - lo <= 16.
   Fit: upperBoundBranchlessU32. LiteBisect dropped its own linear front (its R-1 measured the length
   switch SLOWER at n = 1..8); drop this one only after this package's own A/B.
-- O1.js:5508: a computed key. No fit.
-- EliasFano.nextGEQ (O1.js:5767): reads through `_readLow(i)`, not a plain array. No fit (LiteBisect R-6).
+- RankSelect.select0 (O1.js:5779-5785): a computed key. No fit.
+- EliasFano.nextGEQ (O1.js:6023): reads through `_readLow(i)`, not a plain array. No fit (LiteBisect R-6).
 
 Rules if this is ever picked up:
 - Adoption is this package's own reviewed change, with its own A/B that times the consumer, not the
@@ -940,7 +948,8 @@ Source: a maintainer-supplied "bit-hack families" list, triaged against the suit
 BitSet (checked at HEAD eaa46e3, `O1.js:3739`) has `test / set / unset / toggle`, `firstSet / nextSet`, in-place
 `and / or / xor / andNot`, `popcount`, `setAll`, `clear` and `forEach`.
 
-- **Q3 (candidate): counting forms without a result set.** `intersects(other)` / `intersectionSize(other)` /
+- **Q3 (candidate): counting forms without a result set.** [RULED 2026-12-06 (Q-REL + Q-CNT + Q-CAP) and IN
+  TREE as B6a (c78f371 + 855604a), together with `isSubsetOf` / `equals`; MINOR 1.13.0, not released.] `intersects(other)` / `intersectionSize(other)` /
   `unionSize(other)` / `differenceSize(other)` plus the symmetric-difference count. Today a count means `and()`
   into a copy, which allocates or destroys an operand. BitSet's own use list names permission bitmaps, where
   "any overlap?" / "how many shared?" are the usual questions. Cost: O(words), 0 B/op, capacity-match-or-throw
@@ -960,6 +969,9 @@ BitSet (checked at HEAD eaa46e3, `O1.js:3739`) has `test / set / unset / toggle`
   Morton, SWAR word functions, and a multi-word `findClearRun(k)`. lite-fastbit32 verified only the one-word
   kernel; a run that crosses words needs a carry between neighbour words, which is not designed.
 - Sequencing: as section 9 / section 11; Q3 sits with P4-P6 (they touch the same bulk-op loops).
+  SUPERSEDED 2026-12-06 (Q-ORDER / Q-RELMAP): B6a = Q2 + Q3 + isSubsetOf / equals ships NOW as MINOR 1.13.0;
+  B5 = P2 + P4-P6 follows as a patch; B6b = copy / clone + ranges + image is a later MINOR. Q4 stays held
+  (Q-CLEAR).
 
 ## RingLog / RingDeque bulk ops (note added 2026-11-15 from the lite-ring-buffer orchestrator; a LEAD, not a plan)
 

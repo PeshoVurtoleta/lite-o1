@@ -4,6 +4,81 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Nine new `BitSet` methods (relations, counts, reverse cursor). Public API otherwise unchanged; the roster stays at
+twenty-one. Minor (additive).
+
+### Added
+
+- Seven two-set methods on `BitSet`, all read-only and 0 B/op (DETERMINISTIC: torture lanes, below):
+  `intersects(other)` (some bit set in both), `isSubsetOf(other)` (every bit set here is set in `other`),
+  `equals(other)` (exactly the same bits), `intersectionSize(other)` (|this AND other|), `unionSize(other)`
+  (|this OR other|), `differenceSize(other)` (|this AND NOT other|) and `symmetricDifferenceSize(other)`
+  (|this XOR other|, the Hamming distance). The three relations are summary-guided with early exit (they descend
+  the summary levels only where the summaries allow and stop at the first deciding word); the four counts are one
+  flat popcount pass over the data words with no temporary set. Worst case is O(words): these are part of the
+  disclosed O(words) co-headline, not of the per-bit O(1) claim. A non-BitSet or a capacity mismatch throws
+  RangeError `[lite-o1]` through the same check as `and` / `or` / `xor` / `andNot`, before anything is read.
+- `BitSet.lastSet()` / `BitSet.prevSet(from)`: the mirror of `firstSet` / `nextSet`, worst-case O(1) via the
+  summary. `from` is inclusive; a bad `from` (including `from >= capacity`) returns -1 and never throws.
+- `O1.d.ts` declares the nine methods.
+
+### Tests
+
+All figures: node v26.8.2 darwin-arm64, 2026-12-07.
+
+- New `test/BitSetB6a.test.js` (30) and `test/BitSetB6aQa.test.js` (34). DETERMINISTIC. The first: a differential
+  against a naive Uint8Array reference (9 sizes x 8 x 8 operand kinds = 576 pairs x 7 methods = 4,032 checks, plus
+  504 self-alias checks, 0 mismatches), exhaustive `prevSet` at every `from` for n <= 32769, 14 bad `from` values
+  returning -1, element-read bounds through counting Proxies (`prevSet` <= 3 / 5 / 7 / 38 and `lastSet` <= 4 / 5 /
+  5 / 37 reads at n = 1025 / 32769 / 2^20+1 / 2^25; at 2^20+1 `intersects`, `isSubsetOf` and `equals` on a one-bit
+  set (against a one-bit or a full set) read <= 16 elements where a flat body reads 65,538) and must-fail controls;
+  26 of its 30 tests fail on the 1.12.2 `O1.js`. The second (qa): structured sets at 2^25 that catch an ascending
+  `_lastWordTo` top scan (it passed the 30 tests, the torture lanes and the d8 window) and the "equal summaries,
+  one differing data word" case; 0 of its 34 tests pass on the 1.12.2 `O1.js`. `npm test`: 969 tests, 969 pass (was
+  905; +30, +34).
+- torture: 41 lanes (was 30), all 0 B/op (DETERMINISTIC). The 11 new BitSet lanes: the seven two-set methods on
+  data words >= 2^31, "prevSet 2^16 walk", "lastSet 2^16 widths", "prevSet/lastSet 2^20+1" and
+  "prevSet/lastSet 2^21 raw summary bit 31". New answer pin (b6Hit=7326000, b6Miss=0) and a reverse-cursor
+  retention gate (2e6 `lastSet` / `prevSet` calls, heap growth < 1 MiB). The B6a calls also run inside the phase-2b
+  maxMajor-0 window. GATE line `gc major=0 minor=0`.
+  A review mutant dropping the six summary-level `| 0` survives Node's default-flag torture child by design (the
+  helpers inline there); it shows only in a scav child run with inlining off (REPORTED review probe: 14-15 and
+  91-92 scavenges vs 0), which is not a committed gate.
+- torture harness fix (phase 2b; `test/torture.mjs` only). Before it, the maxMajor-0 window failed about 1 run in
+  30 with `gc major=1` (also on the 1.12.2 files): the harness's closure accumulator `SINK` left int32 and boxed a
+  HeapNumber per `+=`, 10-20 scavenges inside the window. Three changes: `SINK` stays int32 at 14 sites,
+  `Math.imul` for 6 in-window scramble products, and `gc()` plus a 50 ms awaited settle before
+  `GcProfiler.start()`. After: 60 of 60 traced runs exit 0 with no major GC and 0 scavenges inside the window
+  (host load1 1.40-5.12, shared host, REPORTED); undoing the `SINK` change brings 9 scavenges back; the `major`
+  control arm still exits 1. The GATE line's `sink=` now prints 414925722 (was a value past int32). Residue
+  (REPORTED, mechanism INFERRED, accepted by the maintainer, not gated): three window blocks still allocate
+  one-time young garbage (BucketQueue 0.46 MB, HierarchicalTimerWheel 0.62-0.65 MB, CoarseTimerWheel 0.52-0.54 MB;
+  whole window about 2.8 MB vs about 50 MB before), from inside `O1.js` methods during their first, unoptimized
+  calls; doubling the cycle counts does not grow it. Inferred cause: `Uint32Array` loads of the 0xFFFFFFFF NIL
+  sentinels boxing below the optimizing tiers. `minor > 0` on the GATE line is the harness-regression signal.
+- `npm run budget` (DETERMINISTIC, outside `npm test` / `verify`): 11 new BitSet limits, each the measured
+  bytecode length with no headroom; the 17 existing BitSet limits are unchanged; `O1.js` stamp bf1651fa; BUDGET
+  ok, controls 43 of 43 held. The reasons:
+  - `intersects` 271 B: three nested ctz32 loops over `_s3` / `_s2` / `_s1` plus the data AND, early exit.
+  - `isSubsetOf` 319 B: a `m & ~other` reject at every level before descending.
+  - `equals` 296 B: an int32 summary-word compare at every level, then the data word compare.
+  - `intersectionSize` 77 B, `unionSize` 77 B, `symmetricDifferenceSize` 77 B: one flat pass, popcount of
+    `x & y` / `x | y` / `x ^ y`.
+  - `differenceSize` 79 B: one flat pass, popcount of `x & ~y` (the extra NOT is +2 B).
+  - `lastSet` 67 B: `_lastWordTo(words - 1)` plus the msb of the int32-aliased word.
+  - `prevSet` 157 B: `nextSet`'s guard line, an inclusive from-word mask and the `_lastWordTo` fallback.
+  - `_lastWordTo` 446 B: the reverse summary descent (s1 mask, s2 climb, s3 climb, <= 31-word top scan); mirrors
+    `_firstWordFrom` (427 B) plus the `| 0` int32 aliasing and the `b !== 0` strictly-below guards.
+  - `_bitsetMsb32` 21 B: `31 - Math.clz32(x)`, within every inlining limit (TurboFan small <= 30, Maglev
+    small <= 27).
+- `npm run torture:d8` (pointer-compressed d8, DETERMINISTIC): a new 'bitset' window feeds band-valued (>= 2^30)
+  helper arguments at every summary level. Inlined it reads 0 scavenges per 1e6 ops (gate <= 2); with
+  `--no-turbo-inlining` it reads 2561 (blindness floor >= 2: the window can see a box). Review mutants read 66, 137
+  and 354 in the inlined window and each fails the gate.
+- type tests: 9 positives and 19 `@ts-expect-error` teeth for the new methods.
+
 ## [1.12.2] - 2026-12-06
 
 Patch: `WindowFold.push` no longer boxes the kept accumulator (A7-WFP; the only `O1.js` code change

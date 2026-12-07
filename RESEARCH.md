@@ -288,7 +288,7 @@ entries from that list were routed elsewhere (see below).
 | Post-1.0 #1 | **RingLog** (lossy overwrite ring) | push (overwrite-oldest) / iterate / drain | O(1) worst-case | The real-time/telemetry/audio idiom: a fixed-capacity ring that OVERWRITES the oldest entry on full, rather than failing closed like RingDeque. Distinct SEMANTIC, not a RingDeque preset (supersedes the Tier-3 "may be a preset" hedge). Cleanest win: low complexity, pure O(1), naturally zero-GC. Teaching pair with RingDeque (lossy-overwrite vs fail-closed-at-capacity). | 1.1.0 |
 | Post-1.0 #2 | **CuckooMap / HopscotchMap** (name TBD) | get / set / delete | O(1) worst-case lookup; O(1) amortized insert | The first GENERAL-KEY exact dictionary with worst-case-O(1) lookup in the suite (SparseSet/RandomSet are integer-keyed; lite-lru is caches; lite-filter is APPROXIMATE membership -- none is an exact worst-case-O(1) map). Its rehash spike WEARS THE MAX-SINGLE-OP LINE, the same honesty headline as HierarchicalTimerWheel's cascade -- a thematic sibling. The meatiest of the three (eviction-loop bound + zero-GC rehash to design). | 1.2.0 |
 | Post-1.0 #3 | **SparseTable / StaticRMQ** | build / query (range min/max) | O(1) query (after O(n log n) build) | Legit O(1) range-min/max query over flat typed arrays, zero-GC. The O(1)-query answer to lite-logn's O(log n) Fenwick/SegmentTree -- a perfect cross-package teaching contrast. Carries ONE boundary decision to settle first (see open question below). | 1.3.0 |
-| Post-1.0 #4 | **BitSet** (multi-word dense bitset) | test / set / clear / toggle / firstSet / nextSet | O(1) worst-case per-bit; O(1) firstSet via a summary layer; bulk popcount/and/or/xor O(n/32) DISCLOSED | The general ARBITRARY-CAPACITY dense bitset over MANY Uint32 words (N >> 32) -- the canonical worst-case-O(1) structure the roster still lacks: visited sets, dirty masks, replay windows, permission bitmaps at scale. NOT lite-fastbit32 (that is the SINGLE-word 32-flag manager) and NOT a bit-bucket scheduler (lite-scheduler's FastBitScheduler / lite-o1's own BucketQueue own that) -- a distinct structure at a different scale, design-parity with fastbit32's branchless word ops but NOT a runtime dep (zero-deps law). Its differentiator over a raw Uint32Array is the O(1) firstSet/nextSet via a two-level popcount summary; bulk word ops are honestly O(words). | 1.4.0 |
+| Post-1.0 #4 | **BitSet** (multi-word dense bitset) | test / set / unset / toggle / firstSet / nextSet | O(1) worst-case per-bit; O(1) firstSet via a summary layer; bulk popcount/and/or/xor O(n/32) DISCLOSED | The general ARBITRARY-CAPACITY dense bitset over MANY Uint32 words (N >> 32) -- the canonical worst-case-O(1) structure the roster still lacks: visited sets, dirty masks, replay windows, permission bitmaps at scale. NOT lite-fastbit32 (that is the SINGLE-word 32-flag manager) and NOT a bit-bucket scheduler (lite-scheduler's FastBitScheduler / lite-o1's own BucketQueue own that) -- a distinct structure at a different scale, design-parity with fastbit32's branchless word ops but NOT a runtime dep (zero-deps law). Its differentiator over a raw Uint32Array is the O(1) firstSet/nextSet via a two-level popcount summary; bulk word ops are honestly O(words). | 1.4.0 |
 | Post-1.0 #5 | **AliasTable** (Vose weighted sampling) | build / sample | O(1) worst-case sample (after O(n) build) | O(1) WEIGHTED random sampling (one PRNG draw + one compare + one read over two typed arrays: `_prob` Float64, `_alias` Uint32). The weighted complement to RandomSet (uniform-only). Fits the SparseTable static build-once/immutable member contract (query worst-case O(1) zero-alloc; O(n) build a disclosed co-headline; NO max-single-op line). Instance-local seeded PRNG (deterministic, clear() resets seed). Loot tables, weighted load-balancing, Monte-Carlo, procedural gen. | 1.5.0 |
 | Post-1.0 #6 | **CoarseTimerWheel** (near-unbounded approximate wheel) | schedule / cancel / advance / drainDue / peekNext / fireTimeOf | O(1) worst-case (NO cascade, NO spike) | The near-unbounded THIRD timing wheel, modeled on the Linux 4.8 timer-wheel rework (Gleixner 2016): far-future timers sit in COARSE buckets and fire IN PLACE -- NEVER cascaded -- so schedule/cancel/advance/drainDue are worst-case O(1) with NO max-single-op line (the honest difference from HierarchicalTimerWheel's cascade spike). The trade is PRECISION, not complexity: fire time is APPROXIMATE, bounded one-sided-late (< 12.5%, L0 exact) -- the disclosed co-headline. 9 levels x 64 buckets, MAX_DELAY = 62 x 2^24 (~0.97 x 2^30, the Linux WHEEL_TIMEOUT_MAX phase margin), 18-word non-empty-bucket bitmap. The classic hashed-with-rounds wheel (Netty) was REJECTED (expected-O(1)/worst-case-O(n) drain -- dishonest for a proven-flat suite); unbounded+EXACT deadlines route to a lite-logn heap. ADR 0022. | 1.6.0 |
 | Post-1.0 #7 | **WindowFold / DABA-Lite** (general sliding-window aggregation) | push / evict / query | O(1) worst-case (DABA-Lite) | A GENERAL sliding-window aggregator for ANY associative operator -- the generalization MonoDeque (min/max only) and MinStack (stack lifetime, no eviction) leave open. DABA-Lite (De-Amortized Banker's Aggregator, Tangwongsan/Hirzel/Schneider, IBM Research; arXiv:2009.13768) is worst-case O(1) push/evict/query in n+2 space for any monoid -- the more distinctive claim vs the amortized two-stacks. A JS-callback combine breaks 0 B/op, so the operator is a frozen NUMERIC enum at construction (SUM/PRODUCT/MIN/MAX/MINMAX/SUMSQ/AND/OR/XOR/GCD), the MonoDeque frozen-kind pattern. Witness foil = a naive O(W) window rescan. Non-overlap: MonoDeque, MinStack, SparseTable (static), lite-logn Fenwick (arbitrary-index mutable). Feeds lite-charts rolling stats / min-max bands / stddev, lite-audio RMS+peak envelopes, telemetry counters. | 1.7.0 (proposed) |
@@ -727,7 +727,8 @@ demo shows steady-state ops + the throughput witness.
 Run from the lite-hud session by an adversarial read-only reviewer against the maintainer's bar:
 "everything zero-GC, no allocations, fully developed". **Verdict: APPROVED.** No hot-path allocation,
 retention, fail-open path, or contract break in the shipped source. Work items -> ROADMAP.md section 8
-(M22, 1.11.1 hardening).
+(M22, 1.11.1 hardening). NOTE 2026-12-07: the `O1.js:` line numbers in this section are as audited
+at v1.11.0 / 1.11.x; O1.js has moved since, find the code by name, not by line.
 
 ### 12.1 Gate results at audit time
 `npm test` 763/763 pass; `npm run test:types` clean; `npm run torture` -> `gc major=0 ... alloc=0 B/op`
@@ -857,7 +858,7 @@ Already on record elsewhere (not repeated): no `prevSet` / `lastSet`, `size` is 
 rebuild the whole summary (lite-loglogn RESEARCH 15).
 
 - **L1 `forEach` re-enters `nextSet` once per set bit.** `forEach` is
-  `for (i = firstSet(); i !== -1; i = nextSet(i + 1))` (O1.js:3974-3976). Each step repeats `nextSet`'s
+  `for (i = firstSet(); i !== -1; i = nextSet(i + 1))` (O1.js:4191-4193). Each step repeats `nextSet`'s
   input guard, rebuilds the `0xFFFFFFFF << (from & 31)` mask and re-reads the word. The Bitwise.md 12.2 loop
   stays inside the word and touches the summary only to find the next non-empty word:
 
@@ -938,9 +939,9 @@ and a ruled PROPOSAL before any planner pass; 16.5-16.6 are test-only.
   - BitSet has no copy; the workaround is `out.clear().or(src)` (as in GUIDE's `TimedBitSet.intersectInto`),
     which is two passes and a full summary rebuild.
   - A real `copy` is one `TypedArray.prototype.set` per array (`_w`, `_s1`, `_s2`, `_s3`) and needs no
-    rebuild; with `_nbits` those are all the state BitSet keeps (O1.js:3755-3759). If ROADMAP section 11 P4 /
+    rebuild; with `_nbits` those are all the state BitSet keeps (O1.js:3776-3780). If ROADMAP section 11 P4 /
     P5 land, it also copies the `_s4` root and the `_n` count. `clone()` is the COLD allocating form.
-  - Same capacity-match-or-throw contract as the bulk ops (`_matchOrThrow`, O1.js:4089).
+  - Same capacity-match-or-throw contract as the bulk ops (`_matchOrThrow`, O1.js:4352).
 - **16.3 `addRange(lo, hi)` / `removeRange(lo, hi)`, half-open (FastBit1024 1.6.0).**
   - BitSet can only fill or empty everything (`setAll` / `clear`). A range fill is two edge masks plus
     full-word stores in between.
@@ -970,14 +971,14 @@ and a ruled PROPOSAL before any planner pass; 16.5-16.6 are test-only.
     then: every numeric field starts as a Smi. What still boxes there, by design: an out-of-Smi int32 passed
     to, or returned from, a non-inlined call.
   - Candidates here, none bare (each is assigned in its constructor):
-    - CuckooMap `_seed` / `_seed2` are int32 (`| 0`, O1.js:3185-3186) and are passed as an ARGUMENT to the
-      module-level `_cuHash` by `_h1` / `_h2` (:3205, :3208): the call-boundary class above. They are Smis on
-      Node, but on a 31-bit-Smi engine half of all int32 values are not, and the comment at :3172-3173 ("a
+    - CuckooMap `_seed` / `_seed2` are int32 (`| 0`, O1.js:3194-3195) and are passed as an ARGUMENT to the
+      module-level `_cuHash` by `_h1` / `_h2` (:3214, :3217): the call-boundary class above. They are Smis on
+      Node, but on a 31-bit-Smi engine half of all int32 values are not, and the comment at :3181-3182 ("a
       tagged SMI, never a boxed HeapNumber") holds only for 32-bit Smis. The strongest candidate.
     - RandomSet, AliasTable and Reservoir keep their RNG word as a uint32 in a plain field (`this._s = seed >>> 0`,
-      O1.js:1021, :4236, :5896; AliasTable and Reservoir also `_seed`, :4235, :5895). The default seed
+      O1.js:1030, :4499, :6170; AliasTable and Reservoir also `_seed`, :4498, :6169). The default seed
       `0x9e3779b1` is above 2^31, a non-Smi on every engine, so Node's torture lanes already drive these fields
-      with non-Smi values (test/torture.mjs:436, :708, :857, at 0 B/op). Only the [2^30, 2^31) band is new on a
+      with non-Smi values (test/torture.mjs:548, :918, :1078, at 0 B/op). Only the [2^30, 2^31) band is new on a
       pointer-compressed engine.
   - Whether any of these allocates under pointer compression is UNMEASURED. The lane would answer it; port
     the harness shape from lite-fastbit32, do not assume its result.
@@ -996,7 +997,7 @@ and a ruled PROPOSAL before any planner pass; 16.5-16.6 are test-only.
     at N = 777), never inside a sequence. It also puts bulk ops and single-bit edits in one stream, the gap
     section 15 names.
   - Limit: at n <= 1024 BitSet has <= 32 data words, so `_s1`, `_s2` and `_s3` are one word each
-    (O1.js:3751-3754) and no summary climb in `_firstWordFrom` (:4033-4062) is reachable. Reference-only sizes
+    (O1.js:3778-3780) and no summary climb in `_firstWordFrom` (:4243-4281) is reachable. Reference-only sizes
     must reach them: n = 1025 (the `_s2` climb), 32769 (`_s3`), 2^20 + 1 (the top loop).
   - lite-fastbit32 becomes a devDependency only (zero runtime deps unchanged).
   - Landed: A3 (2026-11-18, test-only, uncommitted at writing) -- test/BitSetCidf.test.js; see CHANGELOG [Unreleased].
@@ -1004,3 +1005,32 @@ and a ruled PROPOSAL before any planner pass; 16.5-16.6 are test-only.
 Not useful for lite-o1: SharedArrayBuffer acceptance, `FastBit64` itself (BitSet covers any width up to 2^25),
 `BitMapper`, and the bit tricks in lite-fastbit32 RESEARCH 21 (its verdict: nothing to change; the unused
 `x & (x + 1)` belongs to lite-logn's Fenwick tree).
+
+## 17. B4 BitSet research burst (2026-12-06) -- RULED, B6a in tree
+
+**Asked (B4, one sitting; evidence `.handoff/PROPOSAL-bitset.md`):** which of the leads in sections 14 / 15 / 16
+(and ROADMAP Q2 / Q3 / Q4) become BitSet API, and in which order. Read-count tables: PROPOSAL section 4
+(R0 oracle, R1.1 relations, R1.2 reverse cursor; DETERMINISTIC counts, one quiet run, node v26.8.2). The verbatim
+rulings: PROPOSAL section 7. Quote read counts only as section 4 states them.
+
+**Outcome per Q-id (maintainer, 2026-12-06):**
+- Q-REL: `intersects` / `isSubsetOf` / `equals`, early exit, summary-guided. IN TREE (B6a, c78f371 + 855604a).
+- Q-CNT: all four counts (`intersectionSize`, `unionSize`, `differenceSize`, `symmetricDifferenceSize`). IN TREE.
+- Q-CAP: a non-BitSet or a capacity mismatch throws RangeError [lite-o1], like the bulk ops. IN TREE.
+- Q-REV: `lastSet()` / `prevSet(from)`, `from` inclusive, any bad `from` returns -1, never throws. IN TREE.
+- Q-L1: keep today's forEach (the word-local rewrite is a behaviour change, PROPOSAL section 4). Closes 14 L1.
+- Q-CLEAR: `firstClear` / `nextClear` stay HELD (ROADMAP Q4; needs a named slot-allocator consumer).
+- Q-COPY / Q-RANGE / Q-IMAGE: copy + cold clone, `addRange` / `removeRange` (half-open), BitSet-only 'BS' image.
+  RULED, NOT in B6a: they are B6b.
+- Q-ORDER / Q-RELMAP: B6a now (MINOR 1.13.0, in tree, not released), then B5 (a patch: P2 + P4-P6), then B6b (a
+  later MINOR). Supersedes the ROADMAP 2026-11-12 note "Q3 sits with P4-P6".
+
+**Why summary-guided (PROPOSAL section 4, R1.1; element reads, flat / summary-guided, n = 2^20 + 1):**
+intersects sparse-sparse 65,538 / 56, full-sparse 1,038 / 8; isSubsetOf sparse-full 65,538 / 308; equals
+sparse-sparse 1,038 / 2. It is not free: intersects dense-dense reads 2 flat vs 8 guided (a fixed +6), and the
+worst cases (disjoint, equal sets) read about 3.2% more. R1.2 worst-case reverse reads: prevSet 3 / 5 / 7 / 38,
+lastSet 4 / 5 / 5 / 37 at n = 1025 / 32769 / 2^20 + 1 / 2^25.
+
+**Earlier leads closed or moved:** section 15 relations = IN TREE; section 16.1 counts = IN TREE; section 14 L1 =
+keep forEach; 16.2-16.4 (copy / ranges / image) = B6b; ROADMAP Q1 / Q4 clear-bit search = held. Section 16.6
+(CIDF lane) landed earlier as A3 and is unchanged.

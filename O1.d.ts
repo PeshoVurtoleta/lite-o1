@@ -727,22 +727,26 @@ export class SparseTable {
 }
 
 /**
- * BitSet -- a zero-GC, FIXED-capacity, WORST-CASE O(1) multi-word dense bitset over many
- * Uint32 words (N >> 32); the suite's canonical membership / flag structure for visited sets,
- * dirty masks, replay windows, and permission bitmaps at scale. Per-bit test / set / clear /
- * toggle are `words[i >>> 5]` + one mask op -- worst-case O(1), zero allocation (the flat
- * per-bit line IS the claim; NO max-single-op line). firstSet / nextSet are worst-case O(1) via
- * a 3-level popcount summary (fan-out 32): a fixed <= 32-word top scan + a 3-hop clz32/ctz32
- * descent, never an O(words) scan. Bulk set-algebra (and / or / xor / andNot, in place,
- * capacity-match-or-throw) + popcount / setAll / clear / forEach / iterate are O(words) -- a
- * disclosed co-headline (NOT the per-bit claim) and still 0 B/op (they write into the existing
- * words). NON-OVERLAP: BitSet is the MULTI-WORD structure; @zakkster/lite-fastbit32 stays the
- * single 32-flag word and @zakkster/lite-scheduler's FastBitScheduler the bit-bucket scheduler
- * -- design-parity only, ZERO runtime dependency. Fail closed: the constructor throws [lite-o1]
- * on a non-integer / < 1 / > 2^25 capacity (before any store is allocated); set / unset / toggle
- * throw [lite-o1] on an out-of-range index; the bulk ops throw [lite-o1] on a capacity mismatch.
- * clear() takes NO argument (whole-set reset). Never-throw queries: test returns false and
- * firstSet / nextSet return -1 on a bad / absent index.
+ * BitSet -- a zero-GC, FIXED-capacity, WORST-CASE O(1) multi-word dense bitset over many Uint32
+ * words (N >> 32); the suite's canonical membership / flag structure for visited sets, dirty
+ * masks, replay windows, and permission bitmaps at scale. Per-bit test / set / unset / toggle are
+ * `words[i >>> 5]` + one mask op -- worst-case O(1), zero allocation (the flat per-bit line IS the
+ * claim; NO max-single-op line). firstSet / nextSet and their reverse twins lastSet / prevSet are
+ * worst-case O(1) via a 3-level popcount summary (fan-out 32): a fixed <= 32-word top scan + a
+ * 3-hop clz32/ctz32 descent, never an O(words) scan. Bulk set-algebra (and / or / xor / andNot, in
+ * place, capacity-match-or-throw) + the read-only relations intersects / isSubsetOf / equals
+ * (early exit) + the four counts intersectionSize / unionSize / differenceSize /
+ * symmetricDifferenceSize + popcount / setAll / clear / forEach / iterate are O(words) -- a
+ * disclosed co-headline (NOT the per-bit claim) and still 0 B/op (the bulk ops write into the
+ * existing words; the relations and counts only read). NON-OVERLAP: BitSet is the MULTI-WORD
+ * structure; @zakkster/lite-fastbit32 stays the single 32-flag word and @zakkster/lite-scheduler's
+ * FastBitScheduler the bit-bucket scheduler -- design-parity only, ZERO runtime dependency. Fail
+ * closed: the constructor throws [lite-o1] on a non-integer / < 1 / > 2^25 capacity (before any
+ * store is allocated); set / unset / toggle throw [lite-o1] on an out-of-range index; the bulk ops
+ * and the 7 two-set methods (intersects / isSubsetOf / equals / intersectionSize / unionSize /
+ * differenceSize / symmetricDifferenceSize) throw [lite-o1] on a non-BitSet or a capacity
+ * mismatch. clear() takes NO argument (whole-set reset). Never-throw queries: test returns false
+ * and firstSet / nextSet / lastSet / prevSet return -1 on a bad / absent index.
  */
 export class BitSet {
     /**
@@ -774,6 +778,12 @@ export class BitSet {
     /** The lowest set bit index >= from, or -1 if none. Worst-case O(1). A bad from returns -1; never throws. */
     nextSet(from: number): number;
 
+    /** The highest set bit index, or -1 if empty. Worst-case O(1) via the summary. Never throws. */
+    lastSet(): number;
+
+    /** The highest set bit index <= from (inclusive), or -1 if none. Worst-case O(1). A bad from (incl. >= capacity) returns -1; never throws. */
+    prevSet(from: number): number;
+
     /** In-place bitwise AND with a same-capacity BitSet. O(words). Throws [lite-o1] on a capacity mismatch. */
     and(other: BitSet): this;
 
@@ -785,6 +795,27 @@ export class BitSet {
 
     /** In-place bitwise AND-NOT (this AND NOT other) with a same-capacity BitSet. O(words). Throws [lite-o1] on a capacity mismatch. */
     andNot(other: BitSet): this;
+
+    /** True iff some bit is set in both. Read-only, early exit, O(words) worst case, 0 B/op. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    intersects(other: BitSet): boolean;
+
+    /** True iff every bit set here is set in other. Read-only, early exit, O(words) worst case, 0 B/op. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    isSubsetOf(other: BitSet): boolean;
+
+    /** True iff both sets hold exactly the same bits. Read-only, early exit, O(words) worst case, 0 B/op. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    equals(other: BitSet): boolean;
+
+    /** |this AND other|. Read-only, one pass, O(words), 0 B/op, no temporary set. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    intersectionSize(other: BitSet): number;
+
+    /** |this OR other|. Read-only, one pass, O(words), 0 B/op, no temporary set. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    unionSize(other: BitSet): number;
+
+    /** |this AND NOT other|. Read-only, one pass, O(words), 0 B/op, no temporary set. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    differenceSize(other: BitSet): number;
+
+    /** |this XOR other| (Hamming distance). Read-only, one pass, O(words), 0 B/op, no temporary set. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    symmetricDifferenceSize(other: BitSet): number;
 
     /** Number of set bits. O(words). */
     popcount(): number;
