@@ -5,7 +5,7 @@ Status: accepted (v1.8.0)
 ## Context
 
 lite-o1 already ships BitSet (ADR 0019) -- a MUTABLE, fixed-capacity dense bitset with
-worst-case-O(1) per-bit test/set/clear/toggle and worst-case-O(1) firstSet/nextSet via a
+worst-case-O(1) per-bit test/set/unset/toggle and worst-case-O(1) firstSet/nextSet via a
 3-level popcount SUMMARY. BitSet answers "is bit i set?" and "where is the next set bit?"
 but NOT the two operations succinct data structures are built on: `rank1(i)` (how many set
 bits lie before i?) and `select1(k)` (where is the k-th set bit?). Those two are the
@@ -104,7 +104,7 @@ throw" law; typeof guard FIRST so a Symbol / BigInt never coerces).
 
 ## Non-overlap (why this is a distinct member)
 
-- **BitSet** (ADR 0019): MUTABLE membership / flags (test/set/clear/toggle + firstSet/
+- **BitSet** (ADR 0019): MUTABLE membership / flags (test/set/unset/toggle + firstSet/
   nextSet). It has no rank/select. RankSelect is the IMMUTABLE succinct INDEX over a frozen
   bit pattern -- a different contract, so it takes a raw word array, not a BitSet.
 - **SparseTable** (ADR 0018) / **AliasTable** (ADR 0020): the other static build-once

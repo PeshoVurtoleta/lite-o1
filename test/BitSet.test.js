@@ -5,15 +5,15 @@
  * multi-word dense bitset with a 3-level popcount summary):
  *   1. Constructor: nbits in [1, 2^25]; a [lite-o1] RangeError on a non-integer / < 1 /
  *      > 2^25 / NaN / Symbol / BigInt (typeof-first, thrown BEFORE any store is allocated).
- *   2. Per-bit test/set/clear/toggle round-trip across word boundaries (31, 32, 33, last).
+ *   2. Per-bit test/set/unset/toggle round-trip across word boundaries (31, 32, 33, last).
  *   3. Value contract: mutators (set/unset/toggle) THROW [lite-o1] on an out-of-range index;
  *      queries (test/firstSet/nextSet) NEVER throw (test -> false, firstSet/nextSet -> -1).
  *   4. firstSet / nextSet: empty -> -1; single high bit -> that index; ascending walk to -1;
  *      worst-case-O(1) via the summary (single bit at the TOP of a large capacity).
  *   5. Bulk and/or/xor/andNot vs a bit-by-bit reference over random pairs; the summary stays
  *      coherent (firstSet after each bulk op agrees with a fresh scan). Capacity mismatch throws.
- *   6. popcount / setAll / clear() (whole reset) / clear(i) (per-bit) / forEach / iterator.
- *   7. A >= 1e5-op differential fuzz vs a Set oracle over random set/clear/toggle streams.
+ *   6. popcount / setAll / clear() (whole reset) / unset(i) (per-bit) / forEach / iterator.
+ *   7. A >= 1e5-op differential fuzz vs a Set oracle over random set/unset/toggle streams.
  */
 
 import test from 'node:test';

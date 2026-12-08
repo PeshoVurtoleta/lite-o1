@@ -901,8 +901,8 @@ Design and method notes: lite-loglogn RESEARCH 20 (lead CIDF).
     never exercised in sequence.
   - Aliasing (`a.and(a)`, `a.xor(a)`) is not tested. By reading, `and` / `or` / `xor` / `andNot` loop
     `w[i] op= o[i]` and then rebuild, so self-aliasing looks safe. Pin it with a test anyway.
-  - Landed: A3 (2026-11-18, test-only, uncommitted at writing) -- test/BitSetGaps.test.js, plus the stream gaps in
-    test/BitSetCidf.test.js; see CHANGELOG [Unreleased].
+  - Landed: A3 (2026-11-18, test-only, fe6848e) -- test/BitSetGaps.test.js, plus the stream gaps in
+    test/BitSetCidf.test.js; see CHANGELOG [1.12.1].
 - **Three read-only relations BitSet lacks:** `isSubsetOf(other)`, `intersects(other)`, `equals(other)`. Today a
   caller must copy and run a mutating bulk op.
   - All three exit early.
@@ -1000,29 +1000,29 @@ and a ruled PROPOSAL before any planner pass; 16.5-16.6 are test-only.
     (O1.js:3778-3780) and no summary climb in `_firstWordFrom` (:4243-4281) is reachable. Reference-only sizes
     must reach them: n = 1025 (the `_s2` climb), 32769 (`_s3`), 2^20 + 1 (the top loop).
   - lite-fastbit32 becomes a devDependency only (zero runtime deps unchanged).
-  - Landed: A3 (2026-11-18, test-only, uncommitted at writing) -- test/BitSetCidf.test.js; see CHANGELOG [Unreleased].
+  - Landed: A3 (2026-11-18, test-only, fe6848e) -- test/BitSetCidf.test.js; see CHANGELOG [1.12.1].
 
 Not useful for lite-o1: SharedArrayBuffer acceptance, `FastBit64` itself (BitSet covers any width up to 2^25),
 `BitMapper`, and the bit tricks in lite-fastbit32 RESEARCH 21 (its verdict: nothing to change; the unused
 `x & (x + 1)` belongs to lite-logn's Fenwick tree).
 
-## 17. B4 BitSet research burst (2026-12-06) -- RULED, B6a in tree
+## 17. B4 BitSet research burst (2026-12-06) -- RULED, B6a released 1.13.0 (2026-12-07)
 
-**Asked (B4, one sitting; evidence `.handoff/PROPOSAL-bitset.md`):** which of the leads in sections 14 / 15 / 16
+**Asked (B4, one sitting; evidence `.handoff/archive/1.13.0/PROPOSAL-bitset.md`):** which of the leads in sections 14 / 15 / 16
 (and ROADMAP Q2 / Q3 / Q4) become BitSet API, and in which order. Read-count tables: PROPOSAL section 4
 (R0 oracle, R1.1 relations, R1.2 reverse cursor; DETERMINISTIC counts, one quiet run, node v26.8.2). The verbatim
 rulings: PROPOSAL section 7. Quote read counts only as section 4 states them.
 
 **Outcome per Q-id (maintainer, 2026-12-06):**
-- Q-REL: `intersects` / `isSubsetOf` / `equals`, early exit, summary-guided. IN TREE (B6a, c78f371 + 855604a).
-- Q-CNT: all four counts (`intersectionSize`, `unionSize`, `differenceSize`, `symmetricDifferenceSize`). IN TREE.
-- Q-CAP: a non-BitSet or a capacity mismatch throws RangeError [lite-o1], like the bulk ops. IN TREE.
-- Q-REV: `lastSet()` / `prevSet(from)`, `from` inclusive, any bad `from` returns -1, never throws. IN TREE.
+- Q-REL: `intersects` / `isSubsetOf` / `equals`, early exit, summary-guided. RELEASED 1.13.0 (B6a, c78f371 + 855604a).
+- Q-CNT: all four counts (`intersectionSize`, `unionSize`, `differenceSize`, `symmetricDifferenceSize`). RELEASED 1.13.0.
+- Q-CAP: a non-BitSet or a capacity mismatch throws RangeError [lite-o1], like the bulk ops. RELEASED 1.13.0.
+- Q-REV: `lastSet()` / `prevSet(from)`, `from` inclusive, any bad `from` returns -1, never throws. RELEASED 1.13.0.
 - Q-L1: keep today's forEach (the word-local rewrite is a behaviour change, PROPOSAL section 4). Closes 14 L1.
 - Q-CLEAR: `firstClear` / `nextClear` stay HELD (ROADMAP Q4; needs a named slot-allocator consumer).
 - Q-COPY / Q-RANGE / Q-IMAGE: copy + cold clone, `addRange` / `removeRange` (half-open), BitSet-only 'BS' image.
   RULED, NOT in B6a: they are B6b.
-- Q-ORDER / Q-RELMAP: B6a now (MINOR 1.13.0, in tree, not released), then B5 (a patch: P2 + P4-P6), then B6b (a
+- Q-ORDER / Q-RELMAP: B6a now (MINOR 1.13.0, released 2026-12-07), then B5 (a patch: P2 + P4-P6), then B6b (a
   later MINOR). Supersedes the ROADMAP 2026-11-12 note "Q3 sits with P4-P6".
 
 **Why summary-guided (PROPOSAL section 4, R1.1; element reads, flat / summary-guided, n = 2^20 + 1):**
@@ -1031,6 +1031,6 @@ sparse-sparse 1,038 / 2. It is not free: intersects dense-dense reads 2 flat vs 
 worst cases (disjoint, equal sets) read about 3.2% more. R1.2 worst-case reverse reads: prevSet 3 / 5 / 7 / 38,
 lastSet 4 / 5 / 5 / 37 at n = 1025 / 32769 / 2^20 + 1 / 2^25.
 
-**Earlier leads closed or moved:** section 15 relations = IN TREE; section 16.1 counts = IN TREE; section 14 L1 =
+**Earlier leads closed or moved:** section 15 relations = RELEASED 1.13.0; section 16.1 counts = RELEASED 1.13.0; section 14 L1 =
 keep forEach; 16.2-16.4 (copy / ranges / image) = B6b; ROADMAP Q1 / Q4 clear-bit search = held. Section 16.6
 (CIDF lane) landed earlier as A3 and is unchanged.

@@ -205,7 +205,7 @@ must prove that, since "O(words)" is a time claim, not an allocation one.
 
 Zero-alloc scenarios for each hot op over a primed instance with a HOISTED
 module-scope sink (the CuckooMap forEach-drain precedent), gated under
-`--max-semi-space-size=4`. BitSet: `test-hit`, `set`, `clear`, `firstSet`,
+`--max-semi-space-size=4`. BitSet: `test-hit`, `set`, `unset`, `firstSet`,
 `nextSet`, and one bulk `or` (proving the O(words) loop still allocates nothing).
 AliasTable: `sample` (the only hot op), driven from a seeded instance.
 
@@ -277,7 +277,7 @@ blocks: [M15]
 PURPOSE
   The suite has integer-keyed SETS (SparseSet, RandomSet) but no DENSE bitset:
   a fixed-capacity structure over MANY Uint32 words (N >> 32) with worst-case
-  O(1) per-bit test/set/clear/toggle, worst-case O(1) firstSet/nextSet via a
+  O(1) per-bit test/set/unset/toggle, worst-case O(1) firstSet/nextSet via a
   two-level popcount summary, and O(words) bulk set-algebra disclosed as a
   co-headline. It is the canonical worst-case-O(1) membership/flag structure for
   visited sets, dirty masks, replay windows, and permission bitmaps at scale --
@@ -309,7 +309,7 @@ TASKS
     summary indices stay in SMI/Uint32 range (the SparseTable MAX_LEN precedent).
   - Per-bit ops, all worst-case O(1), all bounds-guarded to a value contract:
       test(i) -> boolean      (out-of-range -> false, never throws)
-      set(i) / clear(i) / toggle(i) -> this   (out-of-range -> throw [lite-o1])
+      set(i) / unset(i) / toggle(i) -> this   (out-of-range -> throw [lite-o1])
     Decide and DOCUMENT which ops throw vs return-false on a bad index, matching
     the family split (queries never throw; mutators fail closed).
   - firstSet() / nextSet(from) -> index | -1, worst-case O(1) via the summary
@@ -329,7 +329,7 @@ TASKS
   - README section (blueprint spine) + CHANGELOG 1.4.0 + the ADR.
 
 HOT PATH
-  test/set/clear/toggle are `words[i >>> 5]` + a mask op -- one load, one store,
+  test/set/unset/toggle are `words[i >>> 5]` + a mask op -- one load, one store,
   no branch beyond the range guard, no allocation. firstSet/nextSet touch the
   summary word then one data word (clz32/ctz32) -- worst-case O(1), never a scan.
   Prove the per-bit ops are branchless past the guard by diffing the method; the
@@ -338,7 +338,7 @@ HOT PATH
   separately from the time claim.
 
 ASSERTIONS
-  - test/set/clear/toggle round-trip across word boundaries: bit 31, 32, 33, the
+  - test/set/unset/toggle round-trip across word boundaries: bit 31, 32, 33, the
     last bit, and one past capacity (guarded per the recorded policy).
   - firstSet on an empty set -> -1; on a set with one high bit -> that index;
     nextSet walks every set bit in ascending order and terminates at -1.
@@ -679,7 +679,7 @@ ASSERTIONS
   - npm pack --dry-run excludes test/ benchmark/ demo/ decisions/.
 
 NON-GOALS
-  No mutable bitvector (that is BitSet -- reach for it to set/clear/toggle; RankSelect is
+  No mutable bitvector (that is BitSet -- reach for it to set/unset/toggle; RankSelect is
   the static rank/select INDEX over a frozen bitvector). No O(log n) rank-by-bsearch
   masquerading as O(1) select. No Elias-Fano in M18 (a follow-on). No compressed-bitvector
   (RRR) unless a later session wants the space/time trade.
@@ -858,16 +858,16 @@ lands in sibling packages.
 roster stays CLOSED at twenty-one. P4-P6 are internal (no new API); Q2 is an API addition, so it is
 a decision. Sequencing as section 9 (lite-signal 1.6.0 first).
 
-**Status 2026-12-07:** Q2 is RULED (2026-12-06, Q-REV) and IN TREE as part of B6a (c78f371 + 855604a); B6a
-ships as MINOR 1.13.0 (ruled), in tree, not released. P4-P6 are still not scheduled: they are B5 (a patch
-after B6a, Q-ORDER / Q-RELMAP). Q3 (the 2026-11-12 "BitSet counting forms" note below) is also in tree; Q4 stays held (Q-CLEAR).
+**Status 2026-12-08:** Q2 is RULED (2026-12-06, Q-REV) and RELEASED in 1.13.0 (2026-12-07) as part of B6a
+(c78f371 + 855604a). P4-P6 are still not scheduled: they are B5 (a patch after B6a, Q-ORDER / Q-RELMAP).
+Q3 (the 2026-11-12 "BitSet counting forms" note below) is also released in 1.13.0; Q4 stays held (Q-CLEAR).
 
 | id | item | where (checked 2026-11-01 at 1.11.3; O1.js line numbers re-pinned 2026-12-07 at HEAD 855604a) | size | SETTLE FIRST |
 | --- | --- | --- | --- | --- |
 | **P4** | `_s4` root scalar over `_s3` (FastBit1024 `_active` parity) | `_firstWordFrom` top loop `O1.js:4272`; `_markNonEmpty` / `_markEmpty` `:4210-4236`; `_rebuildSummary` `:4334` | tiny | none |
 | **P5** | O(1) `size` via an `_n` counter (FastBit1024 `_n` parity) | `get size()` `:3787`; `set` / `unset` / `toggle` `:3810-3872`; bulk ops `:3946-3994` | small | the `set` hot-path cost (A/B, STATISTICAL tier) |
 | **P6** | summary-guided bulk ops: `and` / `andNot` walk this set's non-empty words, `or` / `xor` walk the other's, summaries patched incrementally | `:3946-3994`, `_rebuildSummary` `:4334` | medium | worth it only for sparse operands; same worst case |
-| **Q2** | `lastSet()` / `prevSet(from)`: the mirror of firstSet / nextSet (FastBit32 `prevSetBit` parity) | new methods | small | **RULED 2026-12-06 (Q-REV), IN TREE (c78f371 + 855604a), MINOR 1.13.0, not released** (was: maintainer decision) |
+| **Q2** | `lastSet()` / `prevSet(from)`: the mirror of firstSet / nextSet (FastBit32 `prevSetBit` parity) | new methods | small | **RULED 2026-12-06 (Q-REV), RELEASED 1.13.0 (2026-12-07; c78f371 + 855604a)** (was: maintainer decision) |
 
 ### P4 -- a one-word root over `_s3`
 
@@ -905,7 +905,7 @@ after B6a, Q-ORDER / Q-RELMAP). Q3 (the 2026-11-12 "BitSet counting forms" note 
 - `lastSet()` / `prevSet(from)` with the same bounded descent (after P4: <= 9 reads). Returns -1 on
   a bad / absent index and never throws (the query contract). No upkeep cost. Name a consumer, or
   accept it for symmetry.
-- **RULED 2026-12-06 (Q-REV) and IN TREE (c78f371 + 855604a); ships as MINOR 1.13.0 (not released yet).**
+- **RULED 2026-12-06 (Q-REV); RELEASED 1.13.0 (2026-12-07; c78f371 + 855604a).**
   SUPERSEDED 2026-12-07: the "<= 9 reads after P4" estimate. The gated bounds hold WITHOUT P4: prevSet
   worst <= 3 / 5 / 7 / 38 element reads and lastSet worst <= 4 / 5 / 5 / 37 at n = 1025 / 32769 / 2^20+1 /
   2^25 (DETERMINISTIC, counting-Proxy tests in test/BitSetB6a.test.js).
@@ -948,8 +948,8 @@ Source: a maintainer-supplied "bit-hack families" list, triaged against the suit
 BitSet (checked at HEAD eaa46e3, `O1.js:3739`) has `test / set / unset / toggle`, `firstSet / nextSet`, in-place
 `and / or / xor / andNot`, `popcount`, `setAll`, `clear` and `forEach`.
 
-- **Q3 (candidate): counting forms without a result set.** [RULED 2026-12-06 (Q-REL + Q-CNT + Q-CAP) and IN
-  TREE as B6a (c78f371 + 855604a), together with `isSubsetOf` / `equals`; MINOR 1.13.0, not released.] `intersects(other)` / `intersectionSize(other)` /
+- **Q3 (candidate): counting forms without a result set.** [RULED 2026-12-06 (Q-REL + Q-CNT + Q-CAP);
+  RELEASED 1.13.0 (2026-12-07) as B6a (c78f371 + 855604a), together with `isSubsetOf` / `equals`.] `intersects(other)` / `intersectionSize(other)` /
   `unionSize(other)` / `differenceSize(other)` plus the symmetric-difference count. Today a count means `and()`
   into a copy, which allocates or destroys an operand. BitSet's own use list names permission bitmaps, where
   "any overlap?" / "how many shared?" are the usual questions. Cost: O(words), 0 B/op, capacity-match-or-throw
@@ -969,7 +969,7 @@ BitSet (checked at HEAD eaa46e3, `O1.js:3739`) has `test / set / unset / toggle`
   Morton, SWAR word functions, and a multi-word `findClearRun(k)`. lite-fastbit32 verified only the one-word
   kernel; a run that crosses words needs a carry between neighbour words, which is not designed.
 - Sequencing: as section 9 / section 11; Q3 sits with P4-P6 (they touch the same bulk-op loops).
-  SUPERSEDED 2026-12-06 (Q-ORDER / Q-RELMAP): B6a = Q2 + Q3 + isSubsetOf / equals ships NOW as MINOR 1.13.0;
+  SUPERSEDED 2026-12-06 (Q-ORDER / Q-RELMAP): B6a = Q2 + Q3 + isSubsetOf / equals shipped as MINOR 1.13.0 (released 2026-12-07);
   B5 = P2 + P4-P6 follows as a patch; B6b = copy / clone + ranges + image is a later MINOR. Q4 stays held
   (Q-CLEAR).
 

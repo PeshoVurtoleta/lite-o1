@@ -141,10 +141,10 @@ Set foil flatness < BitSet flatness. MEASURED (node test/witness.mjs, sizes 1e4/
 
 ## Addendum 2026-12-07 -- relations, counts and the reverse cursor (B6a)
 
-Nine methods join `BitSet` (the roster stays at twenty-one; B6a is MINOR, additive; not released yet):
+Nine methods join `BitSet` (the roster stays at twenty-one; B6a is MINOR, additive; released 1.13.0, 2026-12-07):
 `intersects` / `isSubsetOf` / `equals`, `intersectionSize` / `unionSize` / `differenceSize` /
 `symmetricDifferenceSize`, and `lastSet` / `prevSet`. Rulings (maintainer, 2026-12-06 unless dated; verbatim in
-`.handoff/PROPOSAL-bitset.md` section 7):
+`.handoff/archive/1.13.0/PROPOSAL-bitset.md` section 7):
 
 - Q-REL: relations are `intersects` / `isSubsetOf` / `equals`, early exit, summary-guided. Rejected: FastBit1024's
   `hasAny` / `hasAll` names; none for now.
@@ -159,7 +159,7 @@ Nine methods join `BitSet` (the roster stays at twenty-one; B6a is MINOR, additi
   at i = 1 visits [1, 9] today, [1, 5, 9] word-local), so adopting it needs its own ruling. Rejected: adopt now;
   drop the lead.
 - Q-CLEAR: `firstClear` / `nextClear` stay held. Rejected: an opt-in "not full" summary flag.
-- Q-ORDER / Q-RELMAP: B6a now (MINOR 1.13.0), then B5 (a patch), then B6b (a later MINOR). Rejected: B5 first;
+- Q-ORDER / Q-RELMAP: B6a now (MINOR 1.13.0, released 2026-12-07), then B5 (a patch), then B6b (a later MINOR). Rejected: B5 first;
   all of B6 now; hold B6a until B6b.
 
 ### Summary-guided relations, flat counts
@@ -211,6 +211,18 @@ before `start()`); 60 of 60 traced runs then show 0 scavenges in the window (REP
 smaller window. A one-time first-call garbage residue (0.46-0.65 MB in each of three blocks) stays, REPORTED, its
 mechanism INFERRED (NIL-sentinel loads boxing below the optimizing tiers); accepted as reported, with no
 pre-window warm-up. `minor > 0` on the GATE line is the harness-regression signal.
+
+### The mismatch-message exception (D-MIS, ruled 2026-12-07 "Document and ship")
+
+Maintainer ruling, 2026-12-07 (D-MIS): "Document and ship". It shipped in 1.13.0 as documentation only (README,
+llms.txt, CHANGELOG [1.13.0]); `O1.js` did not change. The documented behaviour, as the CHANGELOG states it: when
+`other` is not a BitSet, the error message is built with `String(other)`; if that conversion itself throws
+(`Object.create(null)` gives a TypeError, an object whose `toString` throws gives the caller's own error), that
+error is thrown instead of RangeError `[lite-o1]`. It is pre-existing and covers the seven two-set methods and the
+four bulk ops (`and` / `or` / `xor` / `andNot`). A Proxy that throws during the check (a throwing trap, or a
+revoked Proxy) propagates its error the same way. Still fail closed: no answer is returned and nothing is written.
+This narrows the Q-CAP line above for those arguments only. An engine change that describes `other` without
+`String(other)` would be a later PATCH, started only on the maintainer's word; it is not part of 1.13.0.
 
 ### Out of scope here
 
