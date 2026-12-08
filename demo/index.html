@@ -898,7 +898,9 @@
 
         // --- CuckooMap two tables (2 x B buckets x 4 slots) ---
         g.fillStyle = COL_DIM; g.fillText(CM_TITLE, cmT0X, cmY - 12);
-        const map = cmWorld.map, occ = map._occ, keys = map._keys, fourB = map._fourB, B = map._B;
+        // live iff _stamp[idx] === _epoch (never stamp truthiness). _epoch is read per draw, after
+        // this frame's stepSim, and never cached across frames: clear() bumps it.
+        const map = cmWorld.map, stamp = map._stamp, epoch = map._epoch, keys = map._keys, fourB = map._fourB, B = map._B;
         const cmLast = cmWorld.lastKey;
         for (let t = 0; t < 2; t++) {
             const tableX = t === 0 ? cmT0X : cmT1X;
@@ -908,7 +910,7 @@
                 for (let sN = 0; sN < 4; sN++) {
                     const idx = base + b * 4 + sN;
                     const x = tableX + sN * (CM_CW + CM_GAP);
-                    if (occ[idx]) {
+                    if (stamp[idx] === epoch) {
                         const hot = keys[idx] === cmLast;
                         g.fillStyle = hot ? rgbaq(MAGENTA_RGB, 0.95) : rgbaq(ACCENT_RGB, 0.85);
                     } else {

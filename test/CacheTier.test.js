@@ -956,7 +956,7 @@ test('render: "the host reports one class" is printed only for a sysctl host', (
 
 // P7
 test('A5: touchedBytes pinned per member at n = 2^10 -- the bytes that pick the tier label', () => {
-    const want = { SparseSet: 8192, UnionFind: 4096, CuckooMap: 18432, BitSet: 128, RankSelect: 152 };
+    const want = { SparseSet: 8192, UnionFind: 4096, CuckooMap: 24576, BitSet: 128, RankSelect: 152 };
     for (const m of MEMBERS) assert.equal(CT.touchedBytes(m, CT.buildSubject(m, 1 << 10)), want[m], m);
 });
 

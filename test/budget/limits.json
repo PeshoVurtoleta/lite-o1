@@ -1,6 +1,6 @@
 {
   "node": "v26.8.2",
-  "o1": "464b2d47",
+  "o1": "4ddffd20",
   "members": {
     "SparseSet": { "add": 151, "has": 71, "delete": 123, "clear": 7, "forEach": 39 },
     "RingDeque": { "pushFront": 96, "pushBack": 95, "popFront": 59, "popBack": 53, "peekFront": 27, "peekBack": 46, "clear": 12, "forEach": 67 },
@@ -13,7 +13,7 @@
     "TimerWheel": { "schedule": 164, "cancel": 86, "drainDue": 235, "advance": 234, "has": 71, "clear": 12, "forEach": 53, "_scheduleOne": 211, "_removeNode": 288 },
     "HierarchicalTimerWheel": { "schedule": 264, "cancel": 86, "drainDue": 277, "advance": 350, "has": 71, "clear": 12, "forEach": 53, "_fileByDelta": 111, "_linkTail": 147, "_cascade": 137, "_removeNode": 307 },
     "RingLog": { "push": 131, "oldest": 27, "newest": 46, "clear": 12, "forEach": 67 },
-    "CuckooMap": { "has": 292, "delete": 198, "clear": 24, "forEach": 68, "_h1": 22, "_h2": 22, "_evict": 231, "_cuHash": 103, "_cuFmix32": 70 },
+    "CuckooMap": { "has": 353, "delete": 217, "clear": 57, "forEach": 77, "_h1": 22, "_h2": 22, "_evict": 245, "_cuHash": 103, "_cuFmix32": 70 },
     "SparseTable": { "query": 188, "at": 50, "forEach": 48 },
     "BitSet": { "test": 68, "unset": 122, "toggle": 123, "clear": 71, "firstSet": 53, "nextSet": 148, "or": 71, "popcount": 53, "forEach": 46, "_markNonEmpty": 140, "_markEmpty": 153, "_firstWordFrom": 427, "_rebuildSummary": 244, "_matchOrThrow": 36, "_bitsetCtz32": 29, "_bitsetPopcount32": 95, "and": 71, "intersects": 271, "isSubsetOf": 319, "equals": 296, "intersectionSize": 77, "unionSize": 77, "differenceSize": 79, "symmetricDifferenceSize": 77, "lastSet": 67, "prevSet": 157, "_lastWordTo": 446, "_bitsetMsb32": 21 },
     "AliasTable": { "sample": 129, "weightOf": 50, "forEach": 48, "clear": 11 },

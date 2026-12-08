@@ -1279,7 +1279,7 @@ const ringLogForEachDrain = {
 };
 
 // ===========================================================================
-// CuckooMap scenarios -- one Uint8Array occupancy signal + two Float64Array columns
+// CuckooMap scenarios -- one Uint32Array stamp column + two Float64Array columns
 // (key + value), 2 tables x 4 slots. get / has / delete are WORST-CASE O(1) (<= 8 slot
 // reads); set is AMORTIZED O(1). The bucket probes + eviction chain are pure typed-slot
 // arithmetic over integer hashes -- no coercion, no heap double. All scenarios stay at a
@@ -1292,14 +1292,14 @@ const CUCK_W = 1 << 13;   // 8192 resident keys -> ~0.5 load, never near the cei
 const CUCK_MASK = CUCK_W - 1; // power-of-2 mask: key & MASK is always in [0, CUCK_W)
 
 /**
- * The zero-alloc counter for CuckooMap scenarios: the byte lengths of the occupancy signal
+ * The zero-alloc counter for CuckooMap scenarios: the byte lengths of the stamp column
  * + BOTH Float64Array columns. Capacity is fixed at construction (no re-seed at this load),
  * so this NEVER grows -- the delta across the window must be 0 (the `cuckGrows` 0-delta
  * canary; mirrors grows / ringGrows / ... / ringLogGrows).
  */
 function cuckGrows(s) {
     const m = s.cuck;
-    return m._occ.buffer.byteLength + m._keys.buffer.byteLength + m._vals.buffer.byteLength;
+    return m._stamp.buffer.byteLength + m._keys.buffer.byteLength + m._vals.buffer.byteLength;
 }
 
 /** A CuckooMap primed with a bounded resident window (~0.5 load, steady-state churn). */

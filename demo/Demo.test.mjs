@@ -131,15 +131,25 @@ test('faithfulness: the demo occupancy scan equals CuckooMap.size and every slot
     const world = createCuckooWorld(96, 0x51ed270b);
     const map = world.map;
     let setOps = 0, delOps = 0;
+    let clears = 0, staleAtClear = 0;
     for (let i = 0; i < 12000; i++) {
         const target = (i % 300 < 150) ? 0.8 : 0.2;
+        // Teeth against a TRUTHINESS liveness read: one clear() mid-run bumps _epoch and leaves
+        // every stamp of the old epoch non-zero. A scan or a kernel that tests `stamp[s]`
+        // instead of `stamp[s] === epoch` then counts / picks those dead slots.
+        if (i === 6000) { staleAtClear = map.size; map.clear(); clears++; }
+        const before = map.size;
         stepCuckooWorld(world, target);
-        if (world.lastOp === 1) setOps++; else if (world.lastOp === 2) delOps++;
+        // lastOp is the kernel's own claim; the library's size must move with it. A kernel that
+        // picks a dead (stale-stamp) slot reports a delete that removed nothing.
+        if (world.lastOp === 1) { setOps++; assert.equal(map.size, before + 1, 'a reported set must grow the map by one (step ' + i + ')'); }
+        else if (world.lastOp === 2) { delOps++; assert.equal(map.size, before - 1, 'a reported delete must shrink the map by one (step ' + i + ')'); }
         if ((i & 511) === 0) {
-            const occ = map._occ, keys = map._keys, total = world.total;
+            // _epoch is read per scan (after the step), never cached across steps: clear() bumps it.
+            const stamp = map._stamp, epoch = map._epoch, keys = map._keys, total = world.total;
             let occupied = 0;
             for (let s = 0; s < total; s++) {
-                if (occ[s]) {
+                if (stamp[s] === epoch) {
                     occupied++;
                     // The demo paints slot s as live; the library must agree its key is present.
                     assert.equal(map.has(keys[s]), true, 'occupied slot key must be present in the map');
@@ -150,6 +160,8 @@ test('faithfulness: the demo occupancy scan equals CuckooMap.size and every slot
     }
     assert.ok(setOps > 500, 'run must exercise many sets, got ' + setOps);
     assert.ok(delOps > 500, 'run must exercise many deletes, got ' + delOps);
+    assert.equal(clears, 1, 'the run must cross exactly one clear()');
+    assert.ok(staleAtClear > 0, 'the clear() must leave stale stamps behind (non-empty map), got ' + staleAtClear);
 });
 
 test('faithfulness: driving CuckooMap past the 0.90 load ceiling fails closed (the demo banner is real)', () => {
@@ -186,6 +198,33 @@ test('faithfulness: frameCuckooWorld probed count is the real CuckooMap truth, n
         // Independently derived from the ACTUAL CuckooMap.size -- a shadow op-counter would
         // drift the instant a set()/delete() no-ops (key already present / already absent).
         assert.equal(probed, world.map.size, 'frameCuckooWorld must equal the real CuckooMap.size');
+    }
+});
+
+test('faithfulness: frameCuckooWorld sweeps by epoch across a clear(), never by stamp truthiness', () => {
+    const world = createCuckooWorld(96, 0x1234abcd);
+    const map = world.map, total = world.total;
+    for (let i = 0; i < 2000; i++) frameCuckooWorld(world, 0.7, 8, 18, 12, 3, 40, 300);
+    const stamp = map._stamp, keys = map._keys, oldEpoch = map._epoch;
+    const old = [];
+    for (let s = 0; s < total; s++) if (stamp[s] === oldEpoch) old.push(keys[s]);
+    assert.equal(old.length, map.size, 'pre-clear live slots must equal CuckooMap.size');
+    assert.ok(old.length > 32, 'the map must be well populated before the clear, got ' + old.length);
+    map.clear();
+    // Bring every other old key back, last slot first. A returning key takes the first dead slot
+    // of its bucket, which is often NOT the slot whose stale stamp (the old epoch, non-zero) still
+    // names it. Such a slot is a ghost: dead by epoch, but has(keys[s]) is true, so the has()
+    // re-probe in the frame sweep cannot hide a truthiness read of it.
+    for (let j = old.length - 1; j >= 0; j -= 2) map.set(old[j], j);
+    const epoch = map._epoch;
+    assert.equal(epoch, oldEpoch + 1, 'one non-wrap clear() must bump the epoch by one');
+    let ghosts = 0;
+    for (let s = 0; s < total; s++) if (stamp[s] === oldEpoch && map.has(keys[s])) ghosts++;
+    // Each frame's single step can re-stamp at most one ghost slot: >= 8 keeps all 4 frames armed.
+    assert.ok(ghosts >= 8, 'the scenario must leave ghost slots (stale stamp, key live elsewhere), got ' + ghosts);
+    for (let i = 0; i < 4; i++) {
+        const probed = frameCuckooWorld(world, 0.7, 8, 18, 12, 3, 40, 300);
+        assert.equal(probed, map.size, 'frame sweep must count live slots only after a clear() (frame ' + i + ')');
     }
 });
 

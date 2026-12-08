@@ -3061,6 +3061,8 @@ export class RingLog {
 
 /** Largest requested CuckooMap capacity: keeps total slots (8*B) under 2^31. */
 const CUCKOO_MAX_CAP = 0x40000000; // 2^30
+/** Largest live epoch of the stamp column: the clear() that would pass it restarts at 1. */
+const CUCKOO_EPOCH_MAX = 0x3fffffff; // 2^30 - 1
 /** 53-bit safe-integer key ceiling: |k| <= 2^53 (Number.isSafeInteger range). */
 const CUCKOO_KEY_MAX = 9007199254740991; // 2^53 - 1
 /** Max fresh seeds a single set() will try before it fails closed. */
@@ -3069,12 +3071,14 @@ const CUCKOO_RESEED_TRIES = 32;
 /**
  * MurmurHash3 32-bit finalizer (fmix32). Pure, branch-free, zero-alloc. Every internal
  * step stays in int32 (Math.imul + XOR + the unsigned shift), and the RESULT is returned
- * as a SIGNED int32 (`| 0`) so it is always a tagged SMI -- never a boxed HeapNumber at
- * the call boundary (a uint32 >= 2^31 would box, and that box scales with n on the hot
- * path). The low bits are bit-identical to `>>> 0`, and every consumer masks / XORs, so
+ * as a SIGNED int32 (`| 0`) so, on 64-bit Node (32-bit Smis), it is always a tagged SMI --
+ * never a boxed HeapNumber at the call boundary (a uint32 >= 2^31 would box, and that box
+ * scales with n on the hot path).
+ * Pointer-compressed engines have 31-bit Smis; no "never boxes" claim is made for them.
+ * The low bits are bit-identical to `>>> 0`, and every consumer masks / XORs, so
  * signedness is irrelevant to the bucket. Cold constants are plain hex (ASCII-safe).
  * @param {number} h  an int32
- * @returns {number}  a well-mixed SIGNED int32 (SMI)
+ * @returns {number}  a well-mixed SIGNED int32 (an SMI on 64-bit Node)
  */
 function _cuFmix32(h) {
     h = h ^ (h >>> 16);
@@ -3086,15 +3090,16 @@ function _cuFmix32(h) {
 }
 
 /**
- * Hash a 53-bit signed integer key with an int32 seed to a SIGNED int32 (SMI) bucket hash.
- * The key is split into its low 32 bits (ToUint32 = a mod 2^32) and its high bits (0..2^21),
- * folded with the sign, and finalized -- all in int32 math, so a hot lookup allocates
- * nothing and produces no heap double. Every value crossing a call boundary is forced to an
- * SMI (`| 0`). Two decorrelated sub-hashes come from the two per-instance seeds (proven
+ * Hash a 53-bit signed integer key with an int32 seed to a SIGNED int32 bucket hash (an SMI
+ * on 64-bit Node). The key is split into its low 32 bits (ToUint32 = a mod 2^32) and its high
+ * bits (0..2^21), folded with the sign, and finalized -- all in int32 math, so a hot lookup
+ * allocates nothing and produces no heap double. Every value crossing a call boundary is
+ * forced to a signed int32 (`| 0`): a tagged SMI on 64-bit Node (32-bit Smis). Two
+ * decorrelated sub-hashes come from the two per-instance seeds (proven
  * non-colliding-in-practice by the differential fuzz).
  * @param {number} key   a safe integer, |key| <= 2^53
  * @param {number} seed  an int32 seed
- * @returns {number}     a SIGNED int32 (SMI); mask with (B-1) for the bucket index
+ * @returns {number}     a SIGNED int32 (an SMI on 64-bit Node); mask with (B-1) for the bucket index
  */
 function _cuHash(key, seed) {
     let neg = 0;
@@ -3102,9 +3107,9 @@ function _cuHash(key, seed) {
     if (a < 0) { a = -a; neg = 1; }
     const lo = a >>> 0;                 // low 32 bits (ToUint32 -> a mod 2^32)
     const hi = (a - lo) / 4294967296;   // high 21 bits, exact (a - lo divisible by 2^32)
-    let h = _cuFmix32((seed ^ lo) | 0);                       // SMI arg + SMI return
+    let h = _cuFmix32((seed ^ lo) | 0);                       // SMI arg + SMI return on 64-bit Node (32-bit Smis)
     h = (h ^ Math.imul(hi | 0, 0x9e3779b1)) ^ neg;            // int32 (fold high word + sign)
-    return _cuFmix32(h | 0);                                  // SMI arg + SMI return
+    return _cuFmix32(h | 0);                                  // SMI arg + SMI return on 64-bit Node (32-bit Smis)
 }
 
 /**
@@ -3134,9 +3139,10 @@ function _cuHash(key, seed) {
  * load-ceiling reject is a BYTE-IDENTICAL no-op (the check precedes every write).
  *
  * Sentinel discipline: 0 is a LEGAL key and any finite number a legal value. Emptiness is
- * signalled ONLY by the occupancy byte array (`_occ`), NEVER by a key / value being 0
- * ("null is not zero"). Every slot read checks _occ first. Deletion clears the occupancy
- * byte -- cuckoo needs no tombstones (a lookup only ever visits the two home buckets).
+ * signalled ONLY by the stamp column: a slot is live iff _stamp[i] === _epoch; 0 is the dead
+ * stamp and never a live epoch -- NEVER by a key / value being 0 ("null is not zero"). Every
+ * slot read compares the stamp first. Deletion writes the dead stamp 0 -- cuckoo needs no
+ * tombstones (a lookup only ever visits the two home buckets).
  *
  * Fail closed on every unverified state: set() typeof-guards BOTH the key and the value
  * FIRST (a Symbol / BigInt / object never reaches arithmetic or coercion), and a rejected
@@ -3172,15 +3178,16 @@ export class CuckooMap {
         this._mask = B - 1;                        // bucket index mask (B is a power of two)
         this._fourB = B * 4;                       // slot base of table 1 (table 0 is [0, 4B))
         this._cap = Math.floor((total * 9) / 10);  // usable capacity = floor(0.9 * total)
-        this._occ = new Uint8Array(total);         // occupancy: 1 iff the slot holds a live entry
+        this._stamp = new Uint32Array(total);      // stamp column: live iff _stamp[i] === _epoch; 0 = dead
+        this._epoch = 1;                           // live epoch, in [1, CUCKOO_EPOCH_MAX]; 0 is never live
         this._keys = new Float64Array(total);      // key column (safe integers, exact in f64)
         this._vals = new Float64Array(total);      // value column (any clean number)
         // MaxLoop ~ 8 * log2(cap): the eviction-chain bound before an in-place re-seed.
         this._maxLoop = 8 * Math.max(1, Math.ceil(Math.log2(this._cap + 1)));
         this._size = 0;
-        // Per-instance seeds, kept as SIGNED int32 (SMI) fields so a hot _h1 / _h2 reads a
-        // tagged SMI, never a boxed HeapNumber. Default is deterministic (reproducible);
-        // an optional uint32 override is accepted (coerced to its int32 bit pattern).
+        // Per-instance seeds, kept as SIGNED int32 fields so that, on 64-bit Node (32-bit Smis),
+        // a hot _h1 / _h2 reads a tagged SMI, never a boxed HeapNumber. Default is deterministic
+        // (reproducible); an optional uint32 override is accepted (coerced to its int32 bit pattern).
         let s;
         if (seed === undefined) {
             s = _cuFmix32(total | 0);
@@ -3232,26 +3239,26 @@ export class CuckooMap {
     set(k, v) {
         if (typeof k !== 'number' || !Number.isSafeInteger(k)) return this._badKey(k);
         if (typeof v !== 'number' || v !== v) return this._badVal(v); // v !== v -> NaN
-        const occ = this._occ, keys = this._keys, vals = this._vals, fourB = this._fourB;
+        const stamp = this._stamp, keys = this._keys, vals = this._vals, fourB = this._fourB, epoch = this._epoch;
         const b1 = this._h1(k), b2 = this._h2(k);
         let empty = -1;
         // Scan table 0 bucket b1 (4 slots): update-in-place on a match, note first empty.
         let base = b1 * 4;
         for (let s = 0; s < 4; s++) {
             const idx = base + s;
-            if (occ[idx]) { if (keys[idx] === k) { vals[idx] = v; return this; } }
+            if (stamp[idx] === epoch) { if (keys[idx] === k) { vals[idx] = v; return this; } }
             else if (empty < 0) empty = idx;
         }
         // Scan table 1 bucket b2 (4 slots): same.
         base = fourB + b2 * 4;
         for (let s = 0; s < 4; s++) {
             const idx = base + s;
-            if (occ[idx]) { if (keys[idx] === k) { vals[idx] = v; return this; } }
+            if (stamp[idx] === epoch) { if (keys[idx] === k) { vals[idx] = v; return this; } }
             else if (empty < 0) empty = idx;
         }
         // Not present: this is a NEW key. Fail closed at the load ceiling (byte-identical).
         if (this._size >= this._cap) return this._full(k);
-        if (empty >= 0) { occ[empty] = 1; keys[empty] = k; vals[empty] = v; this._size++; return this; }
+        if (empty >= 0) { stamp[empty] = epoch; keys[empty] = k; vals[empty] = v; this._size++; return this; }
         // Both home buckets full: kick a resident down its alternate bucket chain.
         if (this._evict(k, v, b1, b2)) return this;
         // Chain stalled at MaxLoop: one in-place re-seed of the floating entry + rebuild.
@@ -3267,17 +3274,17 @@ export class CuckooMap {
      */
     get(k) {
         if (typeof k !== 'number' || !Number.isSafeInteger(k)) return undefined;
-        const occ = this._occ, keys = this._keys, vals = this._vals, fourB = this._fourB;
+        const stamp = this._stamp, keys = this._keys, vals = this._vals, fourB = this._fourB, epoch = this._epoch;
         let base = this._h1(k) * 4;
-        if (occ[base] && keys[base] === k) return vals[base];
-        if (occ[base + 1] && keys[base + 1] === k) return vals[base + 1];
-        if (occ[base + 2] && keys[base + 2] === k) return vals[base + 2];
-        if (occ[base + 3] && keys[base + 3] === k) return vals[base + 3];
+        if (stamp[base] === epoch && keys[base] === k) return vals[base];
+        if (stamp[base + 1] === epoch && keys[base + 1] === k) return vals[base + 1];
+        if (stamp[base + 2] === epoch && keys[base + 2] === k) return vals[base + 2];
+        if (stamp[base + 3] === epoch && keys[base + 3] === k) return vals[base + 3];
         base = fourB + this._h2(k) * 4;
-        if (occ[base] && keys[base] === k) return vals[base];
-        if (occ[base + 1] && keys[base + 1] === k) return vals[base + 1];
-        if (occ[base + 2] && keys[base + 2] === k) return vals[base + 2];
-        if (occ[base + 3] && keys[base + 3] === k) return vals[base + 3];
+        if (stamp[base] === epoch && keys[base] === k) return vals[base];
+        if (stamp[base + 1] === epoch && keys[base + 1] === k) return vals[base + 1];
+        if (stamp[base + 2] === epoch && keys[base + 2] === k) return vals[base + 2];
+        if (stamp[base + 3] === epoch && keys[base + 3] === k) return vals[base + 3];
         return undefined;
     }
 
@@ -3289,22 +3296,22 @@ export class CuckooMap {
      */
     has(k) {
         if (typeof k !== 'number' || !Number.isSafeInteger(k)) return false;
-        const occ = this._occ, keys = this._keys, fourB = this._fourB;
+        const stamp = this._stamp, keys = this._keys, fourB = this._fourB, epoch = this._epoch;
         let base = this._h1(k) * 4;
-        if (occ[base] && keys[base] === k) return true;
-        if (occ[base + 1] && keys[base + 1] === k) return true;
-        if (occ[base + 2] && keys[base + 2] === k) return true;
-        if (occ[base + 3] && keys[base + 3] === k) return true;
+        if (stamp[base] === epoch && keys[base] === k) return true;
+        if (stamp[base + 1] === epoch && keys[base + 1] === k) return true;
+        if (stamp[base + 2] === epoch && keys[base + 2] === k) return true;
+        if (stamp[base + 3] === epoch && keys[base + 3] === k) return true;
         base = fourB + this._h2(k) * 4;
-        if (occ[base] && keys[base] === k) return true;
-        if (occ[base + 1] && keys[base + 1] === k) return true;
-        if (occ[base + 2] && keys[base + 2] === k) return true;
-        if (occ[base + 3] && keys[base + 3] === k) return true;
+        if (stamp[base] === epoch && keys[base] === k) return true;
+        if (stamp[base + 1] === epoch && keys[base + 1] === k) return true;
+        if (stamp[base + 2] === epoch && keys[base + 2] === k) return true;
+        if (stamp[base + 3] === epoch && keys[base + 3] === k) return true;
         return false;
     }
 
     /**
-     * Remove k. WORST-CASE O(1): clears the occupancy byte in one of the 8 home slots and
+     * Remove k. WORST-CASE O(1): writes the dead stamp (0) in one of the 8 home slots and
      * decrements size. Returns true iff k was present. NEVER throws; a bad / absent key
      * returns false. No tombstone is needed (a lookup only ever visits the two home buckets).
      * @param {number} k
@@ -3312,28 +3319,28 @@ export class CuckooMap {
      */
     delete(k) {
         if (typeof k !== 'number' || !Number.isSafeInteger(k)) return false;
-        const occ = this._occ, keys = this._keys, fourB = this._fourB;
+        const stamp = this._stamp, keys = this._keys, fourB = this._fourB, epoch = this._epoch;
         let base = this._h1(k) * 4;
         for (let s = 0; s < 4; s++) {
             const idx = base + s;
-            if (occ[idx] && keys[idx] === k) { occ[idx] = 0; this._size--; return true; }
+            if (stamp[idx] === epoch && keys[idx] === k) { stamp[idx] = 0; this._size--; return true; }
         }
         base = fourB + this._h2(k) * 4;
         for (let s = 0; s < 4; s++) {
             const idx = base + s;
-            if (occ[idx] && keys[idx] === k) { occ[idx] = 0; this._size--; return true; }
+            if (stamp[idx] === epoch && keys[idx] === k) { stamp[idx] = 0; this._size--; return true; }
         }
         return false;
     }
 
     /**
-     * Empty the map. O(capacity): zeroes the occupancy signal (a single Uint8Array.fill(0))
-     * and resets size. The key / value columns are left untouched -- stale numbers are
-     * unreachable (every read checks _occ first) and retain no references. Honest cost:
-     * unlike RingLog / RingDeque (whose O(1) clear rides a bounded read window), a hashed
-     * map's live slots are scattered, so emptiness must be signalled per slot -> O(capacity).
+     * Empty the map. O(1): bumps the live epoch and resets size; no slot is written. Stamps of
+     * older epochs read dead; the key / value columns stay untouched (unreachable: every read
+     * compares the stamp first; no references). The epoch stays in [1, 2^30 - 1]: the clear
+     * that would pass it refills _stamp with 0 and restarts at 1 -- one O(capacity) clear per
+     * 2^30 - 1 clears.
      */
-    clear() { this._occ.fill(0); this._size = 0; }
+    clear() { if (this._epoch === CUCKOO_EPOCH_MAX) { this._stamp.fill(0); this._epoch = 1; } else this._epoch++; this._size = 0; }
 
     /**
      * Iterate live entries in DENSE SLOT order, alloc-free. O(capacity). A HOISTED callback
@@ -3341,14 +3348,16 @@ export class CuckooMap {
      * @param {(key:number, value:number, map:CuckooMap)=>void} fn
      */
     forEach(fn) {
-        const occ = this._occ, keys = this._keys, vals = this._vals, total = occ.length;
-        for (let i = 0; i < total; i++) if (occ[i]) fn(keys[i], vals[i], this);
+        const stamp = this._stamp, keys = this._keys, vals = this._vals, total = stamp.length;
+        // _epoch is re-read per slot (never hoisted): fn may clear() the map mid-walk.
+        for (let i = 0; i < total; i++) if (stamp[i] === this._epoch) fn(keys[i], vals[i], this);
     }
 
     /** Iterate [key, value] tuples in dense slot order. O(capacity). Allocates per protocol. */
     *[Symbol.iterator]() {
-        const occ = this._occ, keys = this._keys, vals = this._vals, total = occ.length;
-        for (let i = 0; i < total; i++) if (occ[i]) yield [keys[i], vals[i]];
+        const stamp = this._stamp, keys = this._keys, vals = this._vals, total = stamp.length;
+        // _epoch is re-read per slot (never hoisted): the consumer may clear() between yields.
+        for (let i = 0; i < total; i++) if (stamp[i] === this._epoch) yield [keys[i], vals[i]];
     }
 
     // ---- private insert machinery -----------------------------------------
@@ -3364,7 +3373,8 @@ export class CuckooMap {
      * @returns {boolean} true iff placed within MaxLoop
      */
     _evict(k, v, b1, b2) {
-        const occ = this._occ, keys = this._keys, vals = this._vals, fourB = this._fourB, maxLoop = this._maxLoop;
+        const stamp = this._stamp, keys = this._keys, vals = this._vals, fourB = this._fourB, maxLoop = this._maxLoop;
+        const epoch = this._epoch;
         // Caller guarantees BOTH home buckets (table-0 b1, table-1 b2) are full, so begin the
         // chain by kicking from table-0 b1; each displaced resident is carried to ITS OWN
         // alternate table / bucket. `b2` is unused here (documented in the signature for the
@@ -3374,12 +3384,12 @@ export class CuckooMap {
             const base = ti === 0 ? bb * 4 : fourB + bb * 4;
             for (let s = 0; s < 4; s++) {
                 const idx = base + s;
-                if (!occ[idx]) { occ[idx] = 1; keys[idx] = ck; vals[idx] = cv; this._size++; return true; }
+                if (stamp[idx] !== epoch) { stamp[idx] = epoch; keys[idx] = ck; vals[idx] = cv; this._size++; return true; }
             }
             // No empty slot: kick a resident (rotate slot by n) and carry it onward.
             const vidx = base + (n & 3);
             const tk = keys[vidx], tv = vals[vidx];
-            keys[vidx] = ck; vals[vidx] = cv; // occ[vidx] stays 1
+            keys[vidx] = ck; vals[vidx] = cv; // stamp[vidx] stays live
             ck = tk; cv = tv;
             ti ^= 1; // hop to the carried entry's alternate table
             bb = ti === 0 ? this._h1(ck) : this._h2(ck);
@@ -3396,17 +3406,17 @@ export class CuckooMap {
      * @returns {boolean}
      */
     _place(k, v) {
-        const occ = this._occ, keys = this._keys, vals = this._vals, fourB = this._fourB;
+        const stamp = this._stamp, keys = this._keys, vals = this._vals, fourB = this._fourB, epoch = this._epoch;
         const b1 = this._h1(k), b2 = this._h2(k);
         let base = b1 * 4;
         for (let s = 0; s < 4; s++) {
             const idx = base + s;
-            if (!occ[idx]) { occ[idx] = 1; keys[idx] = k; vals[idx] = v; this._size++; return true; }
+            if (stamp[idx] !== epoch) { stamp[idx] = epoch; keys[idx] = k; vals[idx] = v; this._size++; return true; }
         }
         base = fourB + b2 * 4;
         for (let s = 0; s < 4; s++) {
             const idx = base + s;
-            if (!occ[idx]) { occ[idx] = 1; keys[idx] = k; vals[idx] = v; this._size++; return true; }
+            if (stamp[idx] !== epoch) { stamp[idx] = epoch; keys[idx] = k; vals[idx] = v; this._size++; return true; }
         }
         return this._evict(k, v, b1, b2);
     }
@@ -3428,18 +3438,18 @@ export class CuckooMap {
      * @returns {this}
      */
     _reseed(newK, floatK, floatV) {
-        const occ = this._occ, keys = this._keys, vals = this._vals, total = occ.length;
+        const stamp = this._stamp, keys = this._keys, vals = this._vals, total = stamp.length, epoch = this._epoch;
         const oldSeed = this._seed, oldSeed2 = this._seed2;
         const cnt = this._size + 1;                 // live entries + the floating one
         const sk = new Float64Array(cnt);           // snapshot (sanctioned re-seed allocation)
         const sv = new Float64Array(cnt);
         let m = 0;
-        for (let i = 0; i < total; i++) if (occ[i]) { sk[m] = keys[i]; sv[m] = vals[i]; m++; }
+        for (let i = 0; i < total; i++) if (stamp[i] === epoch) { sk[m] = keys[i]; sv[m] = vals[i]; m++; }
         sk[m] = floatK; sv[m] = floatV; m++;        // m === cnt
         for (let attempt = 1; attempt <= CUCKOO_RESEED_TRIES; attempt++) {
             this._seed = _cuFmix32((oldSeed + Math.imul(attempt, 0x9e3779b1)) | 0);
             this._seed2 = _cuFmix32((this._seed ^ 0x85ebca6b) | 0);
-            occ.fill(0); this._size = 0;
+            stamp.fill(0); this._size = 0;
             let ok = true;
             for (let j = 0; j < cnt; j++) if (!this._place(sk[j], sv[j])) { ok = false; break; }
             if (ok) return this;                    // every entry (incl. newK) placed
@@ -3447,7 +3457,7 @@ export class CuckooMap {
         // Total failure (astronomically rare at the 0.90 ceiling): restore the logical
         // originals (every prior key, EXCLUDING the rejected newK) under the original seed.
         this._seed = oldSeed; this._seed2 = oldSeed2;
-        occ.fill(0); this._size = 0;
+        stamp.fill(0); this._size = 0;
         for (let j = 0; j < cnt; j++) {
             if (sk[j] !== newK && !this._place(sk[j], sv[j])) {
                 // A live entry could not be re-placed during restore -- an unverified state
@@ -5304,7 +5314,7 @@ export class WindowFold {
      * counter that would reach 2^53 throws via _seqOverflow; a FULL ring throws via _full.
      * _cmb reads v back from the Float64Array slot: the typed load keeps its result Float64 (a tagged
      * argument made the phi tagged: a HeapNumber per push when MIN / MAX kept the accumulator, and per
-     * non-Smi sum when push's code was shared across ops). A non-Smi v the caller computes fresh still
+     * non-Smi SUM / PRODUCT result when push's code was shared across ops). A non-Smi v the caller computes fresh still
      * boxes at the call site when push is not inlined into its caller (the caller's choice).
      * @param {number} v  a clean number (not NaN; +/-Infinity accepted)
      * @returns {WindowFold} this
@@ -5527,7 +5537,7 @@ function _rsSelectInWord(x, r) {
  * foil is a naive O(words) popcount scan).
  *
  * NON-OVERLAP (settled by ADR 0024): BitSet is the MUTABLE membership / flag structure
- * (test/set/clear/toggle + firstSet/nextSet, no rank/select). RankSelect is the IMMUTABLE
+ * (test/set/unset/toggle + firstSet/nextSet, no rank/select). RankSelect is the IMMUTABLE
  * succinct INDEX over a frozen bit pattern, so it takes a RAW WORD ARRAY + an explicit nbits
  * (COPIED into a private Uint32Array), NOT a BitSet instance -- zero coupling to the mutable
  * member (the SparseTable / AliasTable copy-not-reference discipline). Build-once, query-only:

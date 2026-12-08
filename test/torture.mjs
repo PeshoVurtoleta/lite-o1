@@ -59,6 +59,9 @@ async function main() {
     // A2 (DQ-2): LITE_O1_TORTURE_BREAK=uf-bad arms the UnionFind bad-id lane ONLY
     // (a retained per-op alloc inside ufBadStep); every other lane runs clean.
     const BREAK_UF_BAD = process.env.LITE_O1_TORTURE_BREAK === 'uf-bad';
+    // SPEC-B1 T5: LITE_O1_TORTURE_BREAK=cuck-clear arms the two CuckooMap clear lanes ONLY (a
+    // retained per-op alloc inside cuckClearStep and cuckWrapStep); every other lane runs clean.
+    const BREAK_CUCK_CLEAR = process.env.LITE_O1_TORTURE_BREAK === 'cuck-clear';
     // SPEC-A4 S4 / A-6 arms (each proves one gate can fail -- or, for pause, that it is
     // REPORT-ONLY): null-bpc forges SparseSet's measurement to {bytesPerCall: null,
     // measuredBatches: 0} (null is not zero -> the lane fails).
@@ -239,10 +242,11 @@ async function main() {
             rl.newest();
             rl.get(0);
             tracker.track(rl, noop, 'ringlog', { audit: true });
-            // CuckooMap owns only its Uint8Array occupancy + two Float64Array columns;
+            // CuckooMap owns only its Uint32Array stamp column + two Float64Array columns;
             // nothing external to release. Its columns hold numbers, so a reclaimed
             // instance is the desired outcome, proven by size()->0. Exercise the
-            // set/get/has/delete surface (integer keys incl. 0 + negatives) before tracking.
+            // set/get/has/delete surface (integer keys incl. 0 + negatives), then the
+            // epoch-bump clear() and one insert into the cleared map, before tracking.
             const cm = new CuckooMap(256);
             cm.set(i & 255, i);
             cm.set(-(i & 127) - 1, i + 1);
@@ -250,6 +254,8 @@ async function main() {
             cm.get(i & 255);
             cm.has(0);
             cm.delete(i & 255);
+            cm.clear();
+            cm.set(1, i);
             tracker.track(cm, noop, 'cuckoomap', { audit: true });
             // SparseTable owns only its two Float64Arrays (the source copy + the flat table);
             // nothing external to release. Its arrays hold numbers, so a reclaimed instance is
@@ -666,7 +672,7 @@ async function main() {
     // walking key then re-inserts it (an empty-slot / short-eviction insert), then reads it
     // back with get + has -- so size returns to CUCK_W every step and no op touches the
     // ceiling or the re-seed path. Every op is worst-case-O(1) lookup / amortized-O(1)
-    // insert, zero-alloc (the occupancy byte + the two Float64 columns are typed slots). Keys
+    // insert, zero-alloc (the stamp word + the two Float64 columns are typed slots). Keys
     // are SMI ints (masked) so no coercion, no heap double. The get return folds into a sink.
     const CUCK_CAP = 1 << 14;            // usable capacity >= 16384
     const CUCK_W = 1 << 13;              // 8192 resident keys -> ~0.5 load, never near the ceiling
@@ -682,6 +688,46 @@ async function main() {
         cuSink = (cuSink + (cuck.has(cuk ^ 1) ? 1 : 0)) | 0;
     };
     const cuckAllocRes = allocLane('CuckooMap', cuckStep, 100000);
+
+    // CuckooMap clear lanes (SPEC-B1 T5). clear() is an epoch bump (`_epoch++`): no slot is
+    // written. The epoch lives in [1, 2^30 - 1]; the clear that would pass it refills the stamp
+    // column with 0 and restarts at 1 (one O(capacity) clear per 2^30 - 1 clears). BOTH branches
+    // are measured at 0 B/op, each on its OWN small map (64 keys asked -> 128 slots), so neither
+    // lane moves the resident `cuck` map's epoch:
+    //   'CuckooMap clear'       set(k, k); clear() -- the common branch. Hit: size 0, k absent.
+    //   'CuckooMap clear wrap'  the wrap branch on EVERY step, forced through the test seam: the
+    //                           step writes `_epoch = 0x3fffffff` (the last legal epoch, a Smi on
+    //                           every engine) UPWARD and only while size === 0 (stale stamps stay
+    //                           below the epoch, no live entry is orphaned), then set(k, k);
+    //                           clear() refills + restarts. Hit: `_epoch === 1`, size 0, k absent.
+    // The hit counters are Smi (bounded far below 2^30) and are pinned EXACTLY in the parent's
+    // verdict; the scav child drives the same steps a different number of times and never reaches
+    // the verdict. Neither step is in the phase-2b loop, so the pins count phase 2a alone.
+    const CUCK_EPOCH_MAX = 0x3fffffff;   // = O1.js CUCKOO_EPOCH_MAX (2^30 - 1), the wrap edge
+    const cuckClr = new CuckooMap(64);
+    let cck = 0;
+    let cuClrHit = 0;
+    const cuckClearStep = () => {
+        cck = (cck + 1) & 1023;
+        cuckClr.set(cck, cck);
+        cuckClr.clear();                 // common branch: one epoch bump
+        if (cuckClr.size === 0 && !cuckClr.has(cck)) cuClrHit = (cuClrHit + 1) | 0;
+        if (BREAK_CUCK_CLEAR) brkSink.push({ v: cck }); // cuck-clear arm: retained per-op alloc
+    };
+    const cuckClearAllocRes = allocLane('CuckooMap clear', cuckClearStep, 100000);
+
+    const cuckWrap = new CuckooMap(64);
+    let cwk = 0;
+    let cuWrapHit = 0;
+    const cuckWrapStep = () => {
+        cwk = (cwk + 1) & 1023;
+        if (cuckWrap.size === 0) cuckWrap._epoch = CUCK_EPOCH_MAX; // the seam: upward, empty map only
+        cuckWrap.set(cwk, cwk);
+        cuckWrap.clear();                // wrap branch: stamp refill + restart at epoch 1
+        if (cuckWrap._epoch === 1 && cuckWrap.size === 0 && !cuckWrap.has(cwk)) cuWrapHit = (cuWrapHit + 1) | 0;
+        if (BREAK_CUCK_CLEAR) brkSink.push({ v: cwk }); // cuck-clear arm: retained per-op alloc
+    };
+    const cuckWrapAllocRes = allocLane('CuckooMap clear wrap', cuckWrapStep, 100000);
 
     // SparseTable hot path: a STATIC build-once table, BUILT ONCE OUTSIDE the measured window
     // (the O(n log n) build is the disclosed co-headline, EXCLUDED from the per-op claim -- like
@@ -1337,10 +1383,10 @@ async function main() {
         ringLog.forEach(cb);
         ringLog.clear();
     }
-    // CuckooMap fill (distinct integer keys -> real eviction churn) + forEach scan + O(cap)
+    // CuckooMap fill (distinct integer keys -> real eviction churn) + forEach scan + O(1)
     // clear cycles -- exercises the set insert/eviction hot body, the alloc-free dense-slot
     // scan, and clear. The 512-key fill stays well under the ceiling so no re-seed fires;
-    // clear() zeroes the occupancy signal each cycle.
+    // clear() bumps the live epoch each cycle (no slot is written; 1024 bumps, no wrap).
     const cuckCb = (k, v) => { SINK = (SINK + ((k + v) | 0)) | 0; };
     for (let f = 0; f < 1024; f++) {
         for (let k = 0; k < 512; k++) cuck.set(k + (f << 9), k);
@@ -1430,7 +1476,7 @@ async function main() {
         for (let k = 0; k < CAP; k++) ringLog.push(k); // fill to capacity (overwrites once full)
         ringLog.clear();                               // O(1): the reused buffer grows no store
         for (let k = 0; k < CUCK_W; k++) cuck.set(k, k); // fill under the ceiling (no re-seed)
-        cuck.clear();                                    // O(cap): the reused columns grow no store
+        cuck.clear();                                    // O(1) epoch bump: the reused columns grow no store
         for (let k = 0; k < BS_BITS; k += 2) bitset.set(k); // fill the reused bitset (~half)
         bitset.clear();                                  // O(words): reused words + summary, no new store
         rvHot.clear();
@@ -1602,21 +1648,31 @@ async function main() {
 
     // ---- verdict + GATE line ----------------------------------------------
     // SPEC-B6a T5: 30 + 11 BitSet B6a lanes (3 relations + 4 counts + 4 reverse-cursor lanes).
-    let lanesOk = LANES.length === 41;
+    // SPEC-B1 T5: + 2 CuckooMap clear lanes (the common branch + the forced wrap) = 43.
+    let lanesOk = LANES.length === 43;
     let laneGate = '';
     for (let li = 0; li < LANES.length; li++) {
         const l = LANES[li];
         if (!l.ok) lanesOk = false;
         laneGate += (li === 0 ? '' : ' ') + (l.bytes === null ? 'null' : l.bytes) + ' B/op (' + l.name + ')';
     }
-    if (LANES.length !== 41) console.error('  alloc lane count ' + LANES.length + ' (expected 41)');
+    if (LANES.length !== 43) console.error('  alloc lane count ' + LANES.length + ' (expected 43)');
     // Coverage floor pinned to the closed form: measureAllocs calls each step warmup (= iterations)
     // + 8 batches x iterations = 9 x iters times; checks per step: 7 relation / count lanes x 1
     // (iters 2000), prevSet 2^16 walk 2, lastSet 2^16 widths 1, 2^20+1 3, 2^21 2 (iters 100000).
     const B6_EXPECT = (1 + 8) * (7 * 1 * 2000 + (2 + 1 + 3 + 2) * 100000); // 7326000
     const b6BranchOk = b6Miss === 0 && b6Hit === B6_EXPECT; // every B6a lane answer matched, every step ran
+    // SPEC-B1 T5 pins (parent only), the same closed form: each CuckooMap clear lane's step ran
+    // (1 + 8) x 100000 times and every step must hit. The common-branch map started at epoch 1 and
+    // bumped once per step, so it ends at exactly 900001 (far below the 2^30 - 1 wrap edge); the
+    // wrap map is back at epoch 1 after every step (that is its hit). A build without the stamp
+    // column reads `_epoch` undefined and wrap hit 0.
+    const CU_CLR_EXPECT = (1 + 8) * 100000; // 900000
+    const cuClrEpoch = cuckClr._epoch;
+    const cuClrHitOk = cuClrHit === CU_CLR_EXPECT && cuWrapHit === CU_CLR_EXPECT; // every clear emptied its map
+    const cuClrEpochOk = cuClrEpoch === CU_CLR_EXPECT + 1;                          // one bump per clear, no wrap
     const ok = report.ok && trackedOk && live === 0 && leaks.length === 0 &&
-        findings.length === 0 && lanesOk && scavOk && ufBadBranchOk && rsGapBranchOk && bitRetOk && rcRetOk && b6BranchOk && rsReseedOk && abOk;
+        findings.length === 0 && lanesOk && scavOk && ufBadBranchOk && rsGapBranchOk && bitRetOk && rcRetOk && b6BranchOk && cuClrHitOk && cuClrEpochOk && rsReseedOk && abOk;
 
     console.log(
         'GATE leak=size ' + live + '/0 findings=' + findings.length +
@@ -1629,7 +1685,7 @@ async function main() {
         ' | bitRetGrowth=' + bitRetGrowth + ' B' +
         ' | rcRetGrowth=' + rcRetGrowth + ' B' +
         ' | ' + (ok ? 'ok' : 'FAIL') +
-        ' (tracked=' + trackedMid + ' sink=' + SINK + ' rlSink=' + rlSink + ' cuSink=' + cuSink + ' stSink=' + stSink + ' bsSink=' + bsSink + ' bhSink=' + bhSink + ' brSink=' + brSink + ' rcSink=' + rcSink + ' b6Hit=' + b6Hit + ' b6Miss=' + b6Miss + ' atSink=' + atSink + ' wfSink=' + wfSinkF[0] + ' wfMinSink=' + wfMinSinkF[0] + ' wfMinPreSink=' + wfMinPreSinkF[0] + ' rsRankSink=' + rsRankSink + ' rsSelSink=' + rsSelSink + ' rsGapSink=' + rsGapSink + ' efAccSink=' + efAccSink + ' efNextSink=' + efNextSink + ' rvAddSink=' + rvAddSink + ' rvGetSink=' + rvGetSink + ' wfuSink=' + wfuSink + ' ufBadHit=' + ufBadHit + ' ufBadMiss=' + ufBadMiss + ' abGrowth=' + abDelta + ')');
+        ' (tracked=' + trackedMid + ' sink=' + SINK + ' rlSink=' + rlSink + ' cuSink=' + cuSink + ' stSink=' + stSink + ' bsSink=' + bsSink + ' bhSink=' + bhSink + ' brSink=' + brSink + ' rcSink=' + rcSink + ' b6Hit=' + b6Hit + ' b6Miss=' + b6Miss + ' atSink=' + atSink + ' wfSink=' + wfSinkF[0] + ' wfMinSink=' + wfMinSinkF[0] + ' wfMinPreSink=' + wfMinPreSinkF[0] + ' rsRankSink=' + rsRankSink + ' rsSelSink=' + rsSelSink + ' rsGapSink=' + rsGapSink + ' efAccSink=' + efAccSink + ' efNextSink=' + efNextSink + ' rvAddSink=' + rvAddSink + ' rvGetSink=' + rvGetSink + ' wfuSink=' + wfuSink + ' ufBadHit=' + ufBadHit + ' ufBadMiss=' + ufBadMiss + ' cuClrHit=' + cuClrHit + ' cuWrapHit=' + cuWrapHit + ' cuClrEpoch=' + cuClrEpoch + ' abGrowth=' + abDelta + ')');
 
     if (!ok) {
         if (!trackedOk) console.error('  vacuous: tracker held ' + trackedMid + ' instances (expected > 0)');
@@ -1645,6 +1701,7 @@ async function main() {
         if (!bitRetOk) console.error('  retain ' + bitRetGrowth + ' B heap growth over 2e6 BitSet firstSet calls (>= 2^31 word); limit ' + (1 << 20) + ' B -- a firstSet must retain nothing');
         if (!rcRetOk) console.error('  retain ' + rcRetGrowth + ' B heap growth over 2e6 BitSet lastSet / prevSet calls (>= 2^31 word); limit ' + (1 << 20) + ' B -- the reverse cursor must retain nothing');
         if (!b6BranchOk) console.error('  BitSet B6a lane answers hit=' + b6Hit + ' miss=' + b6Miss + ' -- every relation / count / reverse-cursor step must match its closed form');
+        if (!cuClrHitOk || !cuClrEpochOk) console.error('  CuckooMap clear lanes hit=' + cuClrHit + ' wrapHit=' + cuWrapHit + ' epoch=' + cuClrEpoch + ' (expected ' + CU_CLR_EXPECT + ' / ' + CU_CLR_EXPECT + ' / ' + (CU_CLR_EXPECT + 1) + ') -- every clear() must empty its map, bump the epoch once, and the forced wrap must restart at epoch 1');
         if (!rsReseedOk) console.error('  reseed forced=' + rsReseedForced + ' bytes=' + rsReseedBytes + ' bound=' + rsReseedBound + ' allocs=' + rsReseedAllocs + ' integrity=' + rsReseedIntegrity + ' -- the forced CuckooMap re-seed must fire, allocate > 0, stay bounded (<= 2 x (cap+1) x 8), and keep every key');
         if (!abOk) console.error('  arrayBuffers growth ' + abDelta + ' (expected <= 0)');
         process.exitCode = 1;

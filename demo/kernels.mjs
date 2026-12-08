@@ -119,7 +119,7 @@ export function frameSparseWorld(world, targetLive, cols, cw, ch, gap, ox, oy) {
 
 /**
  * Build the Scene-01 CuckooMap world ONCE (warmup). Allocates the real CuckooMap plus a flat
- * slot-position scratch (2 slots per physical cell = _occ.length * 2). Fails closed on a bad
+ * slot-position scratch (2 slots per physical cell = _stamp.length * 2). Fails closed on a bad
  * capacity via CuckooMap's own constructor guard.
  * @param {number} capacity  requested max live entries (rounded up under the 0.90 ceiling)
  * @param {number} [seed]    optional uint32 seed for reproducible placement
@@ -128,7 +128,7 @@ export function createCuckooWorld(capacity, seed) {
     const map = new CuckooMap(capacity, seed);
     const rng = new Uint32Array(1);
     rng[0] = 0x9e3779b9;
-    const total = map._occ.length;           // 2 tables x B buckets x 4 slots
+    const total = map._stamp.length;         // 2 tables x B buckets x 4 slots
     const slotXY = new Float64Array(total * 2);
     return { map, rng, slotXY, capacity, total, lastOp: 0, lastKey: -1, probed: 0 };
 }
@@ -138,6 +138,9 @@ export function createCuckooWorld(capacity, seed) {
  * path: set() is amortized O(1) and only the astronomically-rare re-seed allocates (the
  * library's own sanctioned spike, never the demo's). Inserts draw keys across a wide space so
  * the cuckoo-kick chain is exercised; deletes clear a live slot. lastOp: 0=noop, 1=set, 2=del.
+ * Liveness is `_stamp[j] === _epoch` (never stamp truthiness: after a clear() the stamps of
+ * older epochs stay non-zero and read dead). `_epoch` is re-read on every call, never cached
+ * on the world: clear() bumps it.
  */
 export function stepCuckooWorld(world, targetLoad) {
     const map = world.map;
@@ -150,11 +153,11 @@ export function stepCuckooWorld(world, targetLoad) {
         world.lastOp = 0; world.lastKey = k; return;
     }
     if (map.size > target && map.size > 0) {
-        const occ = map._occ, keys = map._keys, total = world.total;
+        const stamp = map._stamp, epoch = map._epoch, keys = map._keys, total = world.total;
         const start = r % total;
         for (let s = 0; s < total; s++) {
             const j = (start + s) % total;
-            if (occ[j]) { const k = keys[j]; map.delete(k); world.lastOp = 2; world.lastKey = k; return; }
+            if (stamp[j] === epoch) { const k = keys[j]; map.delete(k); world.lastOp = 2; world.lastKey = k; return; }
         }
     }
     world.lastOp = 0;
@@ -163,16 +166,18 @@ export function stepCuckooWorld(world, targetLoad) {
 /**
  * One full lite-path frame of the CuckooMap math: advance the sim one op, recompute the slot
  * layout, and re-probe every occupied slot's key (proving the flat worst-case get/has). ZERO
- * allocation on the common path -- Demo.test.mjs gates it at 0 B/op.
+ * allocation on the common path -- Demo.test.mjs gates it at 0 B/op. `_epoch` (a Smi) is read
+ * AFTER the world step of this frame and held in a local for the sweep only: has() never
+ * moves it, a clear() between frames does.
  * @returns {number} occupied slots re-probed true (folded so the sweep survives)
  */
 export function frameCuckooWorld(world, targetLoad, cols, cw, ch, gap, ox, oy) {
     stepCuckooWorld(world, targetLoad);
-    const occ = world.map._occ, total = world.total;
+    const total = world.total;
     layoutGrid(world.slotXY, total, cols, cw, ch, gap, ox, oy);
-    const map = world.map, keys = map._keys;
+    const map = world.map, stamp = map._stamp, epoch = map._epoch, keys = map._keys;
     let probed = 0;
-    for (let i = 0; i < total; i++) if (occ[i]) { if (map.has(keys[i])) probed += 1; }
+    for (let i = 0; i < total; i++) if (stamp[i] === epoch) { if (map.has(keys[i])) probed += 1; }
     world.probed = probed;
     return probed;
 }
@@ -442,7 +447,7 @@ export function frameSlidingExtremes(world) {
     // Read the extreme straight off the front slot of the value column, NOT via value(): a
     // method that returns `number | undefined` boxes a per-frame HeapNumber at the return
     // boundary (invisible to a heap-delta check but it fires a minor GC and trips maxMinor:0).
-    // This is the SAME reach-into-internals the Scene-01 kernel uses (_sparse / _occ); the
+    // This is the SAME reach-into-internals the Scene-01 kernel uses (_sparse / _stamp); the
     // faithfulness test proves this front-slot read equals dqMin.value() AND a brute-force
     // window recompute, so the draw path stays provably the library's own truth. Both deques
     // are non-empty here (we just pushed), so _head indexes a live slot.

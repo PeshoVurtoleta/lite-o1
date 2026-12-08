@@ -34,6 +34,10 @@
  *     compressed d8 lane boxes per op in the cuckoo-pc window; must exit non-zero,
  *     or exit 0 with a `D8 SKIP` line on stderr when no PC d8 exists (then this driver
  *     still prints ok but writes a SKIP note to stderr; a SKIP is never a silent pass).
+ *   - ARMED cuck-clear (`=cuck-clear`, SPEC-B1 T5): a retained per-op allocation in the two
+ *     CuckooMap clear lanes ONLY ('CuckooMap clear' = the epoch bump, 'CuckooMap clear wrap' =
+ *     the forced wrap refill): non-zero exit, no "| ok (", and stderr names BOTH lanes on their
+ *     own alloc line -- proof that each lane's 0-B/op gate can fail.
  *
  * A suite that always fails is as useless as one that never does; both arms are
  * required. CONVENTION (mirrors ../LiteLru/test/controls.mjs): this entry prints
@@ -149,6 +153,17 @@ if (process.env.LITE_O1_TORTURE_BREAK === '1') {
         if (!/^D8 FAIL inlined cuckoo-pc window: \d+ scavenges per 1e6 ops/m.test(r.stderr)) fail('d8 arm failed without the cuckoo-pc window gate firing\n' + r.stderr);
         if (/^D8 FAIL (?!inlined cuckoo-pc window)/m.test(r.stderr)) fail('d8 arm also failed for an unrelated reason\n' + r.stderr);
     }
+}
+
+// 9. cuck-clear (SPEC-B1 T5): only the two CuckooMap clear lanes are armed. The run must exit
+//    non-zero, must NOT print an "ok" verdict, and must name each lane on its own alloc line
+//    (the wrap lane's name contains the other's, so the two are matched up to the " -- ").
+{
+    const r = runWith('cuck-clear');
+    if (r.code === 0) fail('LITE_O1_TORTURE_BREAK=cuck-clear still exited 0 -- the CuckooMap clear alloc gates are decorative');
+    if (/\| ok \(/.test(r.stdout)) fail('LITE_O1_TORTURE_BREAK=cuck-clear printed an "ok" verdict on a failing run');
+    if (!/^ {2}alloc \d+ B\/op CuckooMap clear -- allocates on the hot path/m.test(r.stderr)) fail('LITE_O1_TORTURE_BREAK=cuck-clear failed without an "alloc <n> B/op CuckooMap clear -- allocates on the hot path" line on stderr\n' + r.stderr);
+    if (!/^ {2}alloc \d+ B\/op CuckooMap clear wrap -- allocates on the hot path/m.test(r.stderr)) fail('LITE_O1_TORTURE_BREAK=cuck-clear failed without an "alloc <n> B/op CuckooMap clear wrap -- allocates on the hot path" line on stderr\n' + r.stderr);
 }
 
 process.stdout.write('ok\n');

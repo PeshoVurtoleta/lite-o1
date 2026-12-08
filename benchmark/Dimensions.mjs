@@ -1003,9 +1003,9 @@ export function memberBytes(member, obj) {
     }
     if (member === 'RingLog') return obj._buf.buffer.byteLength; // ONE Float64 ring buffer
     if (member === 'CuckooMap') {
-        // occupancy signal (Uint8, one byte per slot) + key column (Float64) + value column
+        // stamp column (Uint32, four bytes per slot; live iff _stamp[i] === _epoch) + key column (Float64) + value column
         // (Float64), each sized to the total slot count (8*B, O(capacity) NOT per-live).
-        return obj._occ.buffer.byteLength + obj._keys.buffer.byteLength + obj._vals.buffer.byteLength;
+        return obj._stamp.buffer.byteLength + obj._keys.buffer.byteLength + obj._vals.buffer.byteLength;
     }
     if (member === 'SparseTable') {
         // immutable source copy (Float64, n cells) + the flat sparse table (Float64,
@@ -1073,7 +1073,7 @@ export function theoreticalMinPerLive(member) {
     if (member === 'RingLog') return 8;      // one Float64 slot per live value
     if (member === 'CuckooMap') return 16;   // key (Float64, 8) + value (Float64, 8) dense
     // payload per live entry = the actual-column-width floor (the MonoDeque value+seq=16
-    // convention). The Uint8 occupancy byte + the 0.90 load-ceiling slack are fixed overhead,
+    // convention). The Uint32 stamp word + the 0.90 load-ceiling slack are fixed overhead,
     // NOT folded into the per-live floor -- the FreqO1 discipline.
     if (member === 'SparseTable') return 8;  // one Float64 source cell (8) per live element =
     // the actual-column-width floor (the source is copied into a Float64Array). The O(n log n)

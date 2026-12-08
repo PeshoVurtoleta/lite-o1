@@ -5,7 +5,7 @@
  *   1. Constructor: capacity rounding under the 0.90 load ceiling (getter reports the
  *      usable capacity) + a [lite-o1] RangeError on a bad / out-of-range / non-number arg
  *      and a bad optional seed.
- *   2. 0 is a LEGAL key (occupancy byte is the ONLY emptiness signal): set(0,v) / get(0) /
+ *   2. 0 is a LEGAL key (stamp === epoch is the ONLY emptiness signal): set(0,v) / get(0) /
  *      has(0) / delete(0) round-trip; a 0 value is a real value, never "empty".
  *   3. update-in-place: set of a present key overwrites the value, size unchanged, no
  *      spurious eviction.
@@ -13,7 +13,7 @@
  *      BigInt / object incl. numeric valueOf / NaN / non-safe-integer): set THROWS a
  *      byte-identical no-op, NEVER coerces; get / has / delete on a bad / absent key return
  *      undefined / false / false and NEVER throw.
- *   5. load-ceiling fail-closed throw is a byte-identical no-op (size + occ unchanged).
+ *   5. load-ceiling fail-closed throw is a byte-identical no-op (size + stamp column + epoch unchanged).
  *   6. eviction-chain white-box (force relocations, assert placement) and in-place re-seed
  *      white-box (force MaxLoop via fully-colliding keys, assert all keys survive + size
  *      intact + the seed rotated).
@@ -118,7 +118,7 @@ test('0 is a legal key: set(0,v) / get(0) / has(0) / delete(0) round-trip', () =
 
 test('0 (and -0) alias the same key; a 0 value is a real value, not "empty"', () => {
     const m = new CuckooMap(16);
-    m.set(0, 0);                          // value 0 is legal, occupancy is the only signal
+    m.set(0, 0);                          // value 0 is legal, stamp === epoch is the only signal
     assert.equal(m.has(0), true);
     assert.equal(m.get(0), 0);
     assert.equal(m.size, 1);
@@ -211,13 +211,14 @@ test('set past the 0.90 load ceiling throws [lite-o1] as a byte-identical no-op'
     // Fill exactly to capacity with distinct keys (updates never grow, so use fresh keys).
     while (placed < cap) { m.set(k, k); placed = m.size; k++; }
     assert.equal(m.size, cap);
-    const occBefore = Uint8Array.from(m._occ);
+    const stampBefore = Uint32Array.from(m._stamp), epochBefore = m._epoch;
     const keysBefore = Float64Array.from(m._keys);
     const valsBefore = Float64Array.from(m._vals);
     // A NEW key now exceeds the ceiling -> throw, byte-identical no-op.
     assert.throws(() => m.set(k + 1000000, 1), litO1);
     assert.equal(m.size, cap, 'size unchanged after the fail-closed reject');
-    assert.deepEqual(m._occ, occBefore, 'occupancy byte-identical');
+    assert.deepEqual(m._stamp, stampBefore, 'stamp column byte-identical');
+    assert.equal(m._epoch, epochBefore, 'epoch unchanged');
     assert.deepEqual(m._keys, keysBefore, 'key column byte-identical');
     assert.deepEqual(m._vals, valsBefore, 'value column byte-identical');
     // But an UPDATE of a present key at full is still allowed (no growth).
@@ -285,13 +286,13 @@ test('bounded probe: get reads AT MOST 8 slots over >= 1e6 lookups (hits + misse
     for (let i = 0; i < 12000; i++) { const k = (i % 2 ? i : -i); m.set(k, k); present.push(k); }
     // Replica probe that COUNTS slot reads, using the CURRENT seed (no re-seed at 0.6 load).
     function probe(k) {
-        const B = m._B, mask = B - 1, occ = m._occ, keys = m._keys, vals = m._vals, fourB = m._fourB;
+        const B = m._B, mask = B - 1, stamp = m._stamp, epoch = m._epoch, keys = m._keys, vals = m._vals, fourB = m._fourB;
         const seed = m.seed, s2 = seed2Of(seed);
         let probes = 0;
         let base = (cuHash(k, seed) & mask) * 4;
-        for (let s = 0; s < 4; s++) { probes++; if (occ[base + s] && keys[base + s] === k) return { v: vals[base + s], probes }; }
+        for (let s = 0; s < 4; s++) { probes++; if (stamp[base + s] === epoch && keys[base + s] === k) return { v: vals[base + s], probes }; }
         base = fourB + (cuHash(k, s2) & mask) * 4;
-        for (let s = 0; s < 4; s++) { probes++; if (occ[base + s] && keys[base + s] === k) return { v: vals[base + s], probes }; }
+        for (let s = 0; s < 4; s++) { probes++; if (stamp[base + s] === epoch && keys[base + s] === k) return { v: vals[base + s], probes }; }
         return { v: undefined, probes };
     }
     let maxProbes = 0, mism = 0;
@@ -335,8 +336,8 @@ test('bounded probe: EVERY one of the 8 physical slot positions is read (determi
     const b2 = (cuHash(group[0], s2) & mask);
     const base0 = b1 * 4, base1 = m._fourB + b2 * 4;
     for (let s = 0; s < 4; s++) {
-        assert.equal(m._occ[base0 + s], 1, 'table-0 physical slot ' + s + ' is occupied');
-        assert.equal(m._occ[base1 + s], 1, 'table-1 physical slot ' + s + ' is occupied');
+        assert.equal(m._stamp[base0 + s] === m._epoch, true, 'table-0 physical slot ' + s + ' is occupied');
+        assert.equal(m._stamp[base1 + s] === m._epoch, true, 'table-1 physical slot ' + s + ' is occupied');
     }
     // Every one of the 8 keys must be independently readable -- this fails if get() skips
     // (or misreads) ANY one of the 8 candidate physical slots.
@@ -430,10 +431,10 @@ test('>= 1e5-op HIGH-LOAD differential fuzz (dense key domain forces frequent re
         const op = (r >>> 30) & 3;
         if (op === 0) {
             if (oracle.size < m.capacity || oracle.has(k)) {
-                const before8 = m._occ[m._h1(k) * 4] && m._occ[m._h1(k) * 4 + 1] &&
-                    m._occ[m._h1(k) * 4 + 2] && m._occ[m._h1(k) * 4 + 3] &&
-                    m._occ[m._fourB + m._h2(k) * 4] && m._occ[m._fourB + m._h2(k) * 4 + 1] &&
-                    m._occ[m._fourB + m._h2(k) * 4 + 2] && m._occ[m._fourB + m._h2(k) * 4 + 3];
+                const before8 = (m._stamp[m._h1(k) * 4] === m._epoch) && (m._stamp[m._h1(k) * 4 + 1] === m._epoch) &&
+                    (m._stamp[m._h1(k) * 4 + 2] === m._epoch) && (m._stamp[m._h1(k) * 4 + 3] === m._epoch) &&
+                    (m._stamp[m._fourB + m._h2(k) * 4] === m._epoch) && (m._stamp[m._fourB + m._h2(k) * 4 + 1] === m._epoch) &&
+                    (m._stamp[m._fourB + m._h2(k) * 4 + 2] === m._epoch) && (m._stamp[m._fourB + m._h2(k) * 4 + 3] === m._epoch);
                 if (before8 && !m.has(k)) evictionsSeen++;
                 const v = (rnd() % 1000) - 500;
                 m.set(k, v); oracle.set(k, v); sets++;
