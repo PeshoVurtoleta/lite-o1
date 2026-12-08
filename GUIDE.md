@@ -124,7 +124,7 @@ One row per member; pick by the left column, confirm with the discriminator.
 | "keep the last N" numbers, never block, overwrite the oldest  | RingLog                | worst-case  | lossy overwrite-oldest ring; push returns the evicted; read-only, no drain |
 | an exact key -> number MAP over sparse / large INTEGER keys   | CuckooMap              | amortized*  | bucketized cuckoo, <= 8-slot probe; *lookup wc, set amortized (re-seed spike) |
 | the MIN or MAX over an ARBITRARY range of a FIXED numeric array | SparseTable            | worst-case  | STATIC build-once immutable range-min/max; O(1) query, O(n log n) build co-headline |
-| a DENSE bit/flag/dirty mask over MANY bits (N >> 32)         | BitSet                 | worst-case  | fixed multi-word bitset; O(1) test/set/clear/toggle + O(1) firstSet/nextSet via a popcount summary; O(words) bulk set-algebra |
+| a DENSE bit/flag/dirty mask over MANY bits (N >> 32)         | BitSet                 | worst-case  | fixed multi-word bitset; O(1) test/set/unset/toggle + O(1) firstSet/nextSet via a popcount summary; O(words) bulk set-algebra |
 | a random outcome drawn by WEIGHT from a FIXED distribution   | AliasTable             | worst-case  | STATIC build-once Vose alias method; O(1) weighted sample() after an O(n) build co-headline; the weighted complement to RandomSet |
 | timers over a NEAR-UNBOUNDED horizon, hard per-tick budget, approximate fire OK | CoarseTimerWheel  | worst-case  | Linux-4.8 NON-cascading coarse-bucket wheel; O(1) schedule/cancel/advance/drainDue, NO spike; APPROXIMATE bounded-late fire (< 8/62 ~= 12.9%, L0 exact) is the co-headline |
 | the SUM/MIN/MAX/PRODUCT aggregate of a SLIDING WINDOW, hard per-op budget | WindowFold             | worst-case  | GENERAL FIFO monoid aggregator (DABA-Lite); O(1) push/evict/query (<= 2 combines), NO flip spike; the general complement to MonoDeque's amortized min/max |
@@ -783,9 +783,10 @@ how to use it.
 
 Recipes are code you copy into YOUR project. They are not members: lite-o1 itself stays
 zero-dependency, so it never imports a sibling, and a recipe that does lives in your code.
-Each recipe below was checked once, as written, against the source of lite-o1 1.11.3,
-lite-fastbit32 1.5.0 and lite-arena 1.10.0, including bad-input and stale-handle cases.
-That check is not a gate in this repo: re-check a recipe when a sibling it uses changes.
+The flag and pool recipes below were checked once, as written, against the source of lite-o1
+1.11.3, lite-fastbit32 1.5.0 and lite-arena 1.10.0, including bad-input and stale-handle
+cases; the reactive recipes at the end name their own versions. That check is not a gate in
+this repo: re-check a recipe when a sibling it uses changes.
 
 ### First: do you need a wheel at all? (deadline on read)
 
@@ -1134,6 +1135,323 @@ export class TimedPool {
   into a live handle.
 - **Components make expiry heavier.** If you register components on the arena, `despawn`
   (and so each expiry) is O(registered components), not O(1).
+
+### Expiring reactive values (a timing wheel + lite-signal)
+
+Three reactive pieces that run out: a signal that reads `EXPIRED` after its time-to-live, a
+computed that is not older than its time-to-live (plus the wheel's lateness, if it has
+one), and an effect or watcher that is disposed after a deadline. You pass the wheel and
+you drive time: there is no `setTimeout` here, a "tick" is whatever your loop says it is (a
+frame, a simulation step, 100 ms).
+
+These need `@zakkster/lite-signal` in YOUR project and are written for its 1.6.0. They were
+checked once, as written, against lite-o1 1.13.0 and the released lite-signal 1.6.0, on
+`TimerWheel`, `HierarchicalTimerWheel` and `CoarseTimerWheel`. That check is not a gate in
+this repo.
+
+The shared piece comes first: one `ExpiryTimers` per wheel. It owns the id -> expiry
+table and the one drain callback. It imports nothing.
+
+```js
+// expiry-timers.js
+export const EXPIRED = Symbol('EXPIRED');   // unique; never undefined or null
+export const isExpired = (v) => v === EXPIRED;
+
+export class ExpiryTimers {
+    /** `wheel`: anything with schedule / cancel / drainDue. Timer ids are [0, ids). */
+    constructor(wheel, ids) {
+        if (wheel == null || typeof wheel.schedule !== 'function' ||
+            typeof wheel.cancel !== 'function' || typeof wheel.drainDue !== 'function') {
+            throw new TypeError('ExpiryTimers: wheel needs schedule / cancel / drainDue');
+        }
+        if (typeof ids !== 'number' || (ids >>> 0) !== ids || ids < 1) {
+            throw new RangeError('ExpiryTimers: ids must be an integer >= 1: ' + String(ids));
+        }
+        this._wheel = wheel;
+        this._fire = new Array(ids).fill(undefined);   // id -> its owner's expiry function
+        this._errors = null;
+        this._onDue = (id) => {
+            const fire = this._fire[id];
+            // A throw inside drainDue would leave due timers unfired: collect, rethrow after.
+            try {
+                if (fire === undefined) throw new Error('ExpiryTimers: unclaimed id fired: ' + id);
+                fire();
+            } catch (e) { (this._errors ??= []).push(e); }
+        };
+        /** Made ONCE. The tick loop is: wheel.advance(1); batch(timers.drain); */
+        this.drain = () => {
+            wheel.drainDue(this._onDue);
+            const errors = this._errors;
+            if (errors === null) return;
+            this._errors = null;
+            throw errors.length === 1 ? errors[0]
+                : new AggregateError(errors, 'ExpiryTimers: expiry callbacks threw');
+        };
+    }
+
+    _owns(id, fire) {
+        return typeof id === 'number' && typeof fire === 'function' && this._fire[id] === fire;
+    }
+
+    /** Reserve `id`. `fire` runs inside drain when the timer is due; it is also the
+     *  owner's token for arm / disarm / release. */
+    claim(id, fire) {
+        if (typeof id !== 'number' || (id >>> 0) !== id || id >= this._fire.length) {
+            throw new RangeError('ExpiryTimers: bad id: ' + String(id));
+        }
+        if (typeof fire !== 'function') throw new TypeError('ExpiryTimers: fire must be a function');
+        if (this._fire[id] !== undefined) throw new RangeError('ExpiryTimers: id already claimed: ' + id);
+        this._fire[id] = fire;
+    }
+
+    /** (Re)start the timer: due on the `ttl`-th tick from now. */
+    arm(id, fire, ttl) {
+        if (typeof ttl !== 'number' || (ttl >>> 0) !== ttl || ttl < 1) {
+            throw new RangeError('ExpiryTimers: ttl must be an integer >= 1 (ticks): ' + String(ttl));
+        }
+        if (!this._owns(id, fire)) throw new RangeError('ExpiryTimers: not the owner of id ' + String(id));
+        this._wheel.cancel(id);          // re-arm = cancel + schedule: schedule alone is a
+        this._wheel.schedule(id, ttl);   // no-op on a pending id. A refused delay throws HERE.
+    }
+
+    /** Stop the timer, keep the id. False when nothing was pending or `fire` is not the owner. */
+    disarm(id, fire) { return this._owns(id, fire) && this._wheel.cancel(id); }
+
+    /** Give the id back. Cancels FIRST, so a freed id never fires for its next owner. */
+    release(id, fire) {
+        if (!this._owns(id, fire)) return false;
+        this._wheel.cancel(id);
+        this._fire[id] = undefined;
+        return true;
+    }
+}
+```
+
+**An expiring signal.** It holds a value for `ttl` ticks, then reads `EXPIRED`.
+
+```js
+import { signal, dispose } from '@zakkster/lite-signal';
+import { EXPIRED, isExpired } from './expiry-timers.js';
+
+export class ExpiringSignal {
+    /** Holds `initial` for `ttl` ticks, then reads EXPIRED. Omit `initial` to start expired. */
+    constructor(timers, id, ttl, initial = EXPIRED) {
+        this._timers = timers;
+        this._id = id;
+        this._ttl = ttl;
+        this._fire = () => { this.signal.set(EXPIRED); };   // made once; runs inside drain
+        timers.claim(id, this._fire);          // bad or taken id: throws, nothing made yet
+        try {
+            timers.arm(id, this._fire, ttl);   // bad ttl, or one the wheel refuses: throws here
+            this.signal = signal(initial);     // the raw lite-signal handle (see the rules)
+            if (isExpired(initial)) timers.disarm(id, this._fire);
+        } catch (e) {
+            timers.release(id, this._fire);
+            throw e;
+        }
+    }
+
+    get() { return this.signal(); }            // tracked read: the value, or EXPIRED
+    peek() { return this.signal.peek(); }      // untracked read
+
+    /** Write AND re-arm: `value` lives `ttl` ticks from now. An equal value re-arms too. */
+    set(value) {
+        if (isExpired(value)) { this.expire(); return; }
+        try {
+            this._timers.arm(this._id, this._fire, this._ttl);
+        } catch (e) {
+            this.signal.set(EXPIRED);          // no timer -> no live value
+            throw e;
+        }
+        this.signal.set(value);
+    }
+
+    /** Expire now. */
+    expire() {
+        this._timers.disarm(this._id, this._fire);
+        this.signal.set(EXPIRED);
+    }
+
+    /** Cancel the timer, free the id, dispose the signal. Safe to call twice. */
+    dispose() {
+        this._timers.release(this._id, this._fire);
+        dispose(this.signal);
+    }
+}
+```
+
+**A TTL computed.** A computed over something that is NOT reactive (a clock, a sensor, an
+external store) is cached forever. This one is at most `ttl` ticks old (plus a
+`CoarseTimerWheel`'s lateness): the timer bumps a hidden epoch signal, so the next read
+runs `fn` again.
+
+```js
+import { signal, computed, dispose } from '@zakkster/lite-signal';
+
+export class TtlComputed {
+    constructor(timers, id, ttl, fn) {
+        if (typeof fn !== 'function') throw new TypeError('TtlComputed: fn must be a function');
+        this._timers = timers;
+        this._id = id;
+        this._fire = () => { this._epoch.set((this._epoch.peek() + 1) | 0); };
+        timers.claim(id, this._fire);
+        try {
+            timers.arm(id, this._fire, ttl);   // a refused ttl throws now, not at the first read
+            this._epoch = signal(0);           // hidden: bumped by the timer, read by the computed
+            this.computed = computed(() => {
+                this._epoch();                 // subscribe to the timer
+                timers.arm(id, this._fire, ttl); // the age counts from THIS evaluation
+                return fn();
+            });
+        } catch (e) {
+            this.dispose();
+            throw e;
+        }
+    }
+
+    get() { return this.computed(); }
+    peek() { return this.computed.peek(); }
+
+    dispose() {
+        this._timers.release(this._id, this._fire);
+        if (this.computed !== undefined) dispose(this.computed);
+        if (this._epoch !== undefined) dispose(this._epoch);
+    }
+}
+```
+
+**An expiring effect or watcher.** Pass the dispose handle that `effect()`, `watch()` or
+`subscribe()` returned; it is called when the timer fires.
+
+```js
+/** Dispose `stop` after `ttl` ticks. Returns end(): stop it early (true), or false if it
+ *  already ended. */
+export function expireAfter(timers, id, ttl, stop) {
+    if (typeof stop !== 'function') throw new TypeError('expireAfter: stop must be a dispose function');
+    let live = true;
+    const end = () => {
+        if (!live) return false;
+        live = false;
+        timers.release(id, end);   // cancel before the id is free
+        stop();
+        return true;
+    };
+    try {
+        timers.claim(id, end);
+        timers.arm(id, end, ttl);
+    } catch (e) {
+        end();                     // no deadline -> it does not outlive this call
+        throw e;
+    }
+    return end;
+}
+```
+
+Wiring it up, and the tick loop:
+
+```js
+import { TimerWheel } from '@zakkster/lite-o1';
+import { batch, computed, effect } from '@zakkster/lite-signal';
+import { ExpiryTimers, isExpired } from './expiry-timers.js';
+import { ExpiringSignal } from './expiring-signal.js';
+import { TtlComputed } from './ttl-computed.js';
+import { expireAfter } from './expire-after.js';
+
+const wheel = new TimerWheel(1024, 1024);         // ids below 1024, ttl up to 1023 ticks
+const timers = new ExpiryTimers(wheel, 1024);
+
+export function tick() {       // once per frame / simulation step
+    wheel.advance(1);          // FIRST
+    batch(timers.drain);       // then fire what is due; effects run once, after the drain
+}
+
+export const session = new ExpiringSignal(timers, 0, 120, 'ada');
+export const alive = computed(() => !isExpired(session.get()));
+export const reading = new TtlComputed(timers, 1, 30, () => Date.now());
+export const stopLogging = expireAfter(timers, 2, 600, effect(() => {
+    console.log(alive() ? 'signed in' : 'signed out');
+}));
+```
+
+The rules (each one is a bug an obvious version has):
+
+- **Expiries fire in `drainDue(fn)`, not in `advance`.** `advance` fires nothing.
+  `timers.drain` is made once, in the constructor: `wheel.drainDue(id => ...)` written
+  inline allocates a closure every tick.
+- **The loop is `wheel.advance(1); batch(timers.drain);`, advance FIRST**, and `ttl` is an
+  integer >= 1 (`arm` throws a `RangeError` on 0). A reactive loop arms timers DURING a
+  tick: an expiry or an effect that `batch()` flushes writes an expiring signal. A timer
+  armed there with delay 0 lands in the slot being drained, and the next `advance(1)` throws
+  "advance would skip an undrained due slot" ("bucket" on a `CoarseTimerWheel`). With
+  advance first and `ttl >= 1`, a timer armed anywhere (between ticks, in an expiry, in an
+  effect) fires on the `ttl`-th `tick()` after it (later on a `CoarseTimerWheel`, by the
+  bound in the table below). The flag and pool recipes above keep drain-then-advance with
+  delay 0 because they never arm inside a tick.
+- **`batch()` around the drain.** Everything due on one tick expires before any effect
+  runs, so no effect sees half a tick. It also keeps your code out of `drainDue`, where a
+  throw is expensive: the wheel stops at the callback that threw and the rest of that
+  tick's timers are not fired (`TimerWheel` then also refuses `advance` while they are
+  pending).
+  Inside `batch()` an effect runs after the drain, so one that throws surfaces from
+  `batch()` with every due timer already fired. `drain` gives the same guarantee to a
+  `stop()` that throws (an `onCleanup` handler): it collects the error, finishes the drain,
+  then rethrows (two or more as one `AggregateError`).
+- **Pick the wheel by horizon and precision, not by timer count** (all three are O(1) per
+  timer). Delays are ticks, not milliseconds:
+
+  | Wheel                    | Largest `ttl`     | Fires                                | Cost shape                         |
+  |--------------------------|-------------------|--------------------------------------|------------------------------------|
+  | `TimerWheel`             | `slots - 1`       | exactly on the `ttl`-th tick         | worst-case O(1), no spike          |
+  | `HierarchicalTimerWheel` | `2^26 - 1`        | exactly on the `ttl`-th tick         | amortized O(1), periodic cascade   |
+  | `CoarseTimerWheel`       | `62 x 2^24 - 1`   | never early; late by < 8/62 of `ttl` (~12.9%; exact below 64 ticks) | worst-case O(1), no spike |
+
+- **The wheel is duck-typed.** Anything with `schedule` / `cancel` / `drainDue` that
+  behaves like the three wheels works: `schedule` must THROW to refuse (`arm` does not read
+  its return value; a wheel that returns `false` leaves a value that never expires) and
+  `cancel` must not throw. A wrong object throws a `TypeError` from
+  `new ExpiryTimers(...)`, not on the first expiry. A `ttl` the wheel refuses (past its
+  horizon, or a full wheel) throws the WHEEL's `RangeError`, synchronously, from the call
+  that arms: the constructor (all three arm once there, so a bad `ttl` never waits for the
+  first write or read), `set`, or a `TtlComputed` read that re-evaluates.
+- **Give the wheel room for every id.** Leave the wheel's `capacity` at its default. A
+  `TtlComputed` read that finds the wheel full throws inside the computed; lite-signal
+  caches that error until a dependency changes, and the only dependency is the epoch the
+  missing timer would bump, so every later read rethrows until `dispose()`.
+- **Only a write through the wrapper re-arms.** `session.set(v)` is cancel + schedule.
+  `session.signal` is the raw lite-signal handle, exposed so it can be passed to anything
+  that takes one; a raw `session.signal.set(v)` changes the value and leaves the timer
+  alone. The value then expires when the OLD deadline says so, or never if no timer was
+  pending. Treat `signal` as read-only.
+- **A live value has a pending timer.** `set` arms before it writes, and if the re-arm
+  throws after the old timer was cancelled, the signal is set to `EXPIRED` before the error
+  propagates. A value with no timer would never expire.
+- **`EXPIRED` is one write of one sentinel.** There is no separate `alive` flag to tear
+  against the value; derive it: `computed(() => !isExpired(s.get()))`. It is a `Symbol`, so
+  it is never confused with `undefined` (what a disposed lite-signal handle reads) or
+  `null`, and using it in arithmetic or a template string throws instead of rendering.
+- **Expiry does not free the value by itself (lite-signal 1.6.0).** The expiry write runs
+  inside `batch()`, and lite-signal keeps the value a signal held before a batch reachable
+  until that signal is written inside a LATER batch or disposed (the retention note on its
+  `batch`). An expired `ExpiringSignal` therefore still pins its last value: a plain `set`
+  afterwards does not let it go; a `set` of a NEW value inside `batch()` does, and so does
+  `dispose()` (`expire()` or `set(EXPIRED)` inside `batch()` is an equal write and frees
+  nothing). Do one of those when the value is large.
+- **Stale handles are no-ops.** lite-signal handles are generation-checked: disposing,
+  reading or writing a handle that was already disposed does nothing, even after its slot
+  was reused. So an expiry may dispose an effect that already disposed itself, and you may
+  call the `stop` you passed to `expireAfter` after the timer did.
+- **Ids are yours to allocate**, one per expiring thing, below both `ids` and the wheel's
+  universe. `claim` refuses a taken id (`schedule` on a pending id is a silent no-op, so
+  two owners on one id would share one timer). `release` cancels before it frees: an id
+  freed with its timer still pending would fire for the next owner.
+- **One `ExpiryTimers` owns the wheel.** `drainDue` hands every due id to one callback, so
+  a second drainer on the same wheel (a `TimedBitSet`, your own code) takes these timers
+  and they never expire. An id that fires with no owner is reported as an error from
+  `drain`.
+- **A `TtlComputed` nobody reads keeps no timer.** The constructor arms once; that timer
+  fires `ttl` ticks later and nothing re-arms it. From then on it arms only when it
+  evaluates: after a timer fires, nothing is pending until the next read runs `fn` and arms
+  again.
 
 ---
 
