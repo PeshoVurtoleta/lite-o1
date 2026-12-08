@@ -745,7 +745,12 @@ export class SparseTable {
  * store is allocated); set / unset / toggle throw [lite-o1] on an out-of-range index; the bulk ops
  * and the 7 two-set methods (intersects / isSubsetOf / equals / intersectionSize / unionSize /
  * differenceSize / symmetricDifferenceSize) throw [lite-o1] on a non-BitSet or a capacity
- * mismatch. clear() takes NO argument (whole-set reset). Never-throw queries: test returns false
+ * mismatch. Exception for those 11 methods: if other is not a BitSet and String(other) itself
+ * throws (Object.create(null) -> a TypeError; an object whose toString throws -> the caller's own
+ * error), that error is thrown instead of the [lite-o1] RangeError. A Proxy that throws during the
+ * other-set check (a throwing trap, or a revoked Proxy) propagates its error the same way. Still
+ * fail closed: no answer is returned and nothing is written. clear() takes NO argument (whole-set
+ * reset). Never-throw queries: test returns false
  * and firstSet / nextSet / lastSet / prevSet return -1 on a bad / absent index.
  */
 export class BitSet {
@@ -784,37 +789,37 @@ export class BitSet {
     /** The highest set bit index <= from (inclusive), or -1 if none. Worst-case O(1). A bad from (incl. >= capacity) returns -1; never throws. */
     prevSet(from: number): number;
 
-    /** In-place bitwise AND with a same-capacity BitSet. O(words). Throws [lite-o1] on a capacity mismatch. */
+    /** In-place bitwise AND with a same-capacity BitSet. O(words). Throws [lite-o1] on a non-BitSet or a capacity mismatch (exception: see the class comment). */
     and(other: BitSet): this;
 
-    /** In-place bitwise OR with a same-capacity BitSet. O(words). Throws [lite-o1] on a capacity mismatch. */
+    /** In-place bitwise OR with a same-capacity BitSet. O(words). Throws [lite-o1] on a non-BitSet or a capacity mismatch (exception: see the class comment). */
     or(other: BitSet): this;
 
-    /** In-place bitwise XOR with a same-capacity BitSet. O(words). Throws [lite-o1] on a capacity mismatch. */
+    /** In-place bitwise XOR with a same-capacity BitSet. O(words). Throws [lite-o1] on a non-BitSet or a capacity mismatch (exception: see the class comment). */
     xor(other: BitSet): this;
 
-    /** In-place bitwise AND-NOT (this AND NOT other) with a same-capacity BitSet. O(words). Throws [lite-o1] on a capacity mismatch. */
+    /** In-place bitwise AND-NOT (this AND NOT other) with a same-capacity BitSet. O(words). Throws [lite-o1] on a non-BitSet or a capacity mismatch (exception: see the class comment). */
     andNot(other: BitSet): this;
 
-    /** True iff some bit is set in both. Read-only, early exit, O(words) worst case, 0 B/op. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    /** True iff some bit is set in both. Read-only, early exit, O(words) worst case, 0 B/op. Throws [lite-o1] on a non-BitSet or a capacity mismatch (exception: see the class comment). */
     intersects(other: BitSet): boolean;
 
-    /** True iff every bit set here is set in other. Read-only, early exit, O(words) worst case, 0 B/op. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    /** True iff every bit set here is set in other. Read-only, early exit, O(words) worst case, 0 B/op. Throws [lite-o1] on a non-BitSet or a capacity mismatch (exception: see the class comment). */
     isSubsetOf(other: BitSet): boolean;
 
-    /** True iff both sets hold exactly the same bits. Read-only, early exit, O(words) worst case, 0 B/op. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    /** True iff both sets hold exactly the same bits. Read-only, early exit, O(words) worst case, 0 B/op. Throws [lite-o1] on a non-BitSet or a capacity mismatch (exception: see the class comment). */
     equals(other: BitSet): boolean;
 
-    /** |this AND other|. Read-only, one pass, O(words), 0 B/op, no temporary set. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    /** |this AND other|. Read-only, one pass, O(words), 0 B/op, no temporary set. Throws [lite-o1] on a non-BitSet or a capacity mismatch (exception: see the class comment). */
     intersectionSize(other: BitSet): number;
 
-    /** |this OR other|. Read-only, one pass, O(words), 0 B/op, no temporary set. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    /** |this OR other|. Read-only, one pass, O(words), 0 B/op, no temporary set. Throws [lite-o1] on a non-BitSet or a capacity mismatch (exception: see the class comment). */
     unionSize(other: BitSet): number;
 
-    /** |this AND NOT other|. Read-only, one pass, O(words), 0 B/op, no temporary set. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    /** |this AND NOT other|. Read-only, one pass, O(words), 0 B/op, no temporary set. Throws [lite-o1] on a non-BitSet or a capacity mismatch (exception: see the class comment). */
     differenceSize(other: BitSet): number;
 
-    /** |this XOR other| (Hamming distance). Read-only, one pass, O(words), 0 B/op, no temporary set. Throws [lite-o1] on a non-BitSet or a capacity mismatch. */
+    /** |this XOR other| (Hamming distance). Read-only, one pass, O(words), 0 B/op, no temporary set. Throws [lite-o1] on a non-BitSet or a capacity mismatch (exception: see the class comment). */
     symmetricDifferenceSize(other: BitSet): number;
 
     /** Number of set bits. O(words). */

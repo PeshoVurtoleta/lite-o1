@@ -1,6 +1,6 @@
 # @zakkster/lite-o1
 
-Version: 1.13.0
+Version: 1.13.1
 License: MIT (c) Zahary Shinikchiev <shinikchiev@yahoo.com>
 Runtime dependencies: none. ESM only. ASCII-only source. sideEffects: false.
 Node: >= 18.
@@ -13,7 +13,7 @@ op is O(1) worst-case (or O(1)-amortized where stated) and allocates zero bytes
 after construction, and a shipped witness harness demonstrates the flat
 throughput curve against a built-in foil.
 
-v1.13.0 ships twenty-one members: SparseSet, RingDeque, UnionFind, MonoDeque, MinStack,
+v1.13.1 ships twenty-one members: SparseSet, RingDeque, UnionFind, MonoDeque, MinStack,
 RandomSet, FreqO1, BucketQueue, TimerWheel, HierarchicalTimerWheel, RingLog, CuckooMap,
 SparseTable, BitSet, AliasTable, CoarseTimerWheel, WindowFold, RankSelect, EliasFano, Reservoir, and
 WindowFoldUint32. They share no mutable module state, so a bundler that imports one drops the others
@@ -173,7 +173,7 @@ RingLog).
   power of two), fail closed on a full push; the sibling of WindowFold's numeric SUM/MIN/MAX/PRODUCT
   aggregator. For numeric folds use WindowFold; for arbitrary-index / out-of-order range aggregation use
   @zakkster/lite-logn's Fenwick.
-- `VERSION` -- string, '1.13.0'.
+- `VERSION` -- string, '1.13.1'.
 
 ## SparseSet
 
@@ -1600,8 +1600,12 @@ BitSet test and RankSelect rank1 over a fixed x4 ladder of working-set size targ
 --deep adds 1 GiB and runs 2^21 ops per rep), median of 9 reps of 2^20 ops, each point labelled L1 / L2 / L3 / DRAM from cache
 sizes read from the host (unreadable -> unknown). It is a REPORTED measurement with host details recorded and
 gates nothing; its deterministic properties (key stream, tier labeller, no scavenge over two
-2^20-op windows, no retained bytes) are checked in npm test (test/CacheTier.test.js). Run the
-command for your host's curve; one measured run from a named host follows.
+2^20-op windows, no retained bytes) are checked in npm test (test/CacheTier.test.js). It is separate
+from benchmark dimension D4 (npm run bench), whose SparseSet and UnionFind random-lookup ratio is
+labelled with NOMINAL cache bands from fixed byte thresholds, the same on every machine. The output
+is marked PRELIMINARY unless the caller passes --host-quiet or sets LITE_O1_HOST_QUIET=1; the script
+does not verify that claim. Run the command for your host's curve; one measured run from a named
+host follows.
 
 One measured run (the reference host, 2026-12-08; REPORTED, gates nothing). These are readings from
 one host under the recorded load, not a property of the library: another host, or another run on
@@ -1655,15 +1659,16 @@ RankSelect rank1
 
 Reading it (down a column, not across lanes): the SparseSet and UnionFind sequential lanes do not
 step with size (1.09 to 1.34 and 1.55 to 1.71); their random lanes rise from tier group to tier
-group, 13.3x to 13.6x and about 7x from the smallest row to the largest. CuckooMap's random lane
-already reads 21.81 to 22.44 against 4.02 to 4.21 sequential with both lanes inside L1, so that
-gap is not a memory tier (the random key costs more to generate; the slot scan branches on the
-key; the sequential key order repeats every n ops; this run does not separate them); its
-sequential lane rises too (the hash scatters keys, so it is not sequential in memory; this run
-does not isolate the cause). BitSet and RankSelect never leave L2 on this host under either class
-label (the constructor cap comes first), so this run says nothing about them past L2. The two
-curves differ by up to about 19% (1.13 against 1.34, sequential) and about 12% (1.60 against 1.80,
-random) on one row: a relative difference of that size between two rows is not a tier reading.
+group, 13.3x to 13.6x and about 7x from the smallest row to the largest (ratios from the unrounded
+medians). CuckooMap's random lane already reads 21.81 to 22.44 against 4.02 to 4.21 sequential with
+both lanes inside L1, so that gap is not a memory tier (the random key costs more to generate; the
+slot scan branches on the key; the sequential key order repeats every n ops; this run does not
+separate the last two of these); its sequential lane rises too (the hash scatters keys, so it is not
+sequential in memory; this run does not isolate the cause). BitSet and RankSelect never leave L2 on
+this host under either class label (the constructor cap comes first), so this run says nothing about
+them past L2. From the unrounded medians, the two curves differ by up to about 19% (1.13 against
+1.34, sequential) and about 12% (1.60 against 1.80, random) on one row: a relative difference of
+that size between two rows is not a tier reading.
 Run record: 2026-12-08T00:17Z; Apple M4 Pro (performance class L1d 128 KiB, L2 16 MiB per 4 cores;
 efficiency class L1d 64 KiB, L2 4 MiB; no L3), 12 cores; Node v26.8.2; lite-o1 1.13.0;
 benchmark/CacheTier.mjs sha256 prefix c5f14d96; 2 curves in one lock hold; 1-minute load 2.00

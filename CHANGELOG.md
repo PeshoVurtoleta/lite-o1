@@ -4,9 +4,10 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.13.1] - 2026-12-08
 
-Documentation and repo-only tooling. No public API change; `O1.js` is unchanged. Patch-level.
+Patch: documentation and repo-only tooling. No public API change; the only `O1.js` changes since 1.13.0 are the
+`VERSION` string and the version in its header comment. The roster stays at twenty-one.
 
 ### Added
 
@@ -28,8 +29,8 @@ Documentation and repo-only tooling. No public API change; `O1.js` is unchanged.
   point, 1-minute load 2.00 at the start against an idle baseline of 1.34 (the host lock judged the host QUIET at
   the start; curve 1's own start check listed one other node process at 16.7% CPU; taken without the lock's
   `--strict` mode). On that run the random-lane median grew 13.3x to 13.6x (SparseSet `has`) and about 7x
-  (UnionFind `find`) from the 16 KiB row to the 256 MiB row while the sequential lane stayed level. REPORTED tier:
-  a measurement on that host, gating nothing.
+  (UnionFind `find`) from the 16 KiB row to the 256 MiB row (ratios from the unrounded medians) while the
+  sequential lane stayed level. REPORTED tier: a measurement on that host, gating nothing.
 
 ### Changed
 
@@ -38,6 +39,18 @@ Documentation and repo-only tooling. No public API change; `O1.js` is unchanged.
   unchanged and is now scoped by that disclosure.
 - GUIDE.md: the same disclosure under "The one question every member answers", and the `npm run bench:tiers` line
   in its script list.
+- `O1.d.ts` (comments only; no type changed): the `BitSet` class comment and the comments of `and` / `or` / `xor`
+  / `andNot` and of the seven two-set methods now state or point to the exception documented in 1.13.0: when
+  `other` is not a BitSet and `String(other)` itself throws, that error is thrown instead of the `[lite-o1]`
+  RangeError (a Proxy that throws during the check propagates its error the same way). The four bulk-op comments
+  now name the non-BitSet case too.
+- README and llms.txt, the reading notes under the cache-tier table: the CuckooMap note now says the run does not
+  separate the last two of the three named lane differences (the tool's key-generation lanes measure the first
+  one alone), and the curve-to-curve and smallest-to-largest ratios are marked as computed from the unrounded
+  medians. No table cell and no run-record text changed.
+- llms.txt "Memory tiers": two sentences the README already had -- the relation to benchmark dimension D4
+  (NOMINAL cache bands from fixed byte thresholds) and that the tool's output is marked PRELIMINARY unless the
+  caller passes `--host-quiet` or sets `LITE_O1_HOST_QUIET=1`.
 
 ## [1.13.0] - 2026-12-07
 
