@@ -816,7 +816,7 @@ RankSelect select1/select0 were mislabelled worst-case O(1) (a linear block walk
 
 ---
 
-## 9. Research intake (2026-10-18) -- clear() patches + cache-tier disclosure  [PROPOSED, not scheduled]
+## 9. Research intake (2026-10-18) -- clear() patches + cache-tier disclosure  [P1 and P3 LANDED; P2 PROPOSED, not scheduled]
 
 **Sequencing (maintainer, 2026-10-18):** the lite-signal 1.6.0 release has the highest priority.
 Nothing here starts before it ships. Suite-wide order: `../Research/SUMMARY.md` section 1.
@@ -829,11 +829,40 @@ reproduces it under `quiet-lock.mjs`.
 
 | id | item | where (checked 2026-10-18 at 1.11.1) | size | SETTLE FIRST |
 | --- | --- | --- | --- | --- |
-| **P1** | CuckooMap stamped clear: O(capacity) -> O(1) | `O1.js:3165` (`_occ = new Uint8Array(total)`), `:3326` (`clear() { this._occ.fill(0); ... }`) | tiny | the hot-path cost of `_stamp[i] === _epoch` against `_occ[i] === 1` (A/B, STATISTICAL tier) |
+| **P1** | CuckooMap stamped clear: O(capacity) -> O(1) | checked at 1.11.1: `_occ = new Uint8Array(total)`, `clear() { this._occ.fill(0); ... }` (both replaced) | tiny | LANDED at 81be17b (2026-12-08, unreleased); the A/B of the hot-path cost of `_stamp[i] === _epoch` against the old `_occ[i] === 1` is still pending (STATISTICAL tier, not measured) |
 | **P2** | BitSet summary-guided clear: O(W) -> O(non-empty words + summary) | `O1.js:3849-3855` (`clear()` fills `_w`, `_s1`, `_s2`, `_s3`) | tiny | none |
 | **P3** | Cache-tier disclosure curve: random-key ns/op per member and size, labelled by memory tier | witness output + benchmark v3 tier labels | small | SETTLED 2026-12-08 (maintainer): keep "witnesses its constant", add ONE scoped disclosure |
 
 ### P1 -- CuckooMap stamped clear
+
+- Status: LANDED at `81be17b` (unit B1, 2026-12-08, unreleased; VERSION stays 1.13.1). The proposal
+  below is kept as history; it differs from what landed in two ways (the first by maintainer
+  ruling Q-EPOCH, 2026-12-08):
+  - the epoch bound is 2^30 - 1 (`CUCKOO_EPOCH_MAX`), not 2^32, so `_epoch` and every stamp stay
+    small integers; and `clear()` compares then increments (`if (_epoch === CUCKOO_EPOCH_MAX) {
+    _stamp.fill(0); _epoch = 1 } else _epoch++`) instead of testing `_epoch === 0` after the bump.
+    The refill is one O(capacity) clear per 2^30 - 1 clears; no wording says worst-case O(1) for
+    `clear()`. See ADR 0017, addendum of 2026-12-08;
+  - the hot-path A/B named in the table's SETTLE FIRST cell is still pending (it waits for the
+    hosted A/B gate, `@zakkster/lite-ab-gate`, not adopted yet); no speed claim is made.
+- What each proposed gate became (all DETERMINISTIC unless stated):
+  - differential parity against the pre-change class: `test/CuckooMapStampParity.test.js` (7
+    cases, 48 traces x 4000 steps = 192,000 ops against the frozen class 44c6e36 / 464b2d47 copied
+    verbatim, clear() interleaved, pinned digest and counts, 3 must-fail teeth);
+  - forced wrap with a must-fail control: `test/CuckooMapStamp.test.js` (13 cases; the seam writes
+    `_epoch` upward only while the map is empty; must-fail mutants M1, M2, M6 break the wrap) plus
+    the boundary suite `test/CuckooMapStampQa.test.js` (26 cases, 14 must-fail mutants);
+  - torture 0 B/op: 43 lanes (was 41), new 'CuckooMap clear' and 'CuckooMap clear wrap', and a
+    must-fail control, step 9 of `npm run torture:controls` (`LITE_O1_TORTURE_BREAK=cuck-clear`);
+  - the O(1) `clear()` witness did NOT land: `npm run witness` (`test/witness.mjs`) has no CuckooMap
+    `clear()` lane, and CuckooMap is not in the benchmark kit's clear()-invariance witness set
+    (`CLEAR_WITNESS` in `benchmark/Matrix.mjs`: SparseSet, RingDeque, RandomSet, RingLog). The O(1) claim is
+    gated by the stamp test (a non-wrap clear writes zero slots and moves the epoch by exactly 1)
+    and by the two torture lanes. The existing set / get / has witnesses are unchanged.
+- Also changed with it: `npm run budget` limits raised on purpose (`has` 292 -> 353, `delete` 198
+  -> 217, `clear` 24 -> 57, `forEach` 68 -> 77, `_evict` 231 -> 245 bytes of bytecode) and the
+  bytes per slot 17 -> 20.
+Original proposal (history):
 
 - How:
   - replace `_occ` with `Uint32Array _stamp` and a `_epoch` field (starts at 1);

@@ -631,8 +631,8 @@ export class RingLog {
  * fits under a 0.90 load ceiling (the `capacity` getter reports the usable capacity); a set
  * past the ceiling, or one the re-seed cannot place, throws [lite-o1] (the load-ceiling reject
  * is a byte-identical no-op). 0 is a legal key and any finite number a legal value -- emptiness
- * is an occupancy byte, never a 0 sentinel. set typeof-guards BOTH the key and value FIRST;
- * get / has / delete never throw.
+ * is a per-slot stamp compared with the live epoch, never a 0 sentinel. set typeof-guards
+ * BOTH the key and value FIRST; get / has / delete never throw.
  */
 export class CuckooMap {
     /**
@@ -671,7 +671,7 @@ export class CuckooMap {
     /** Remove k. Worst-case O(1). Returns true iff k was present. A bad / absent key returns false. Never throws. */
     delete(k: number): boolean;
 
-    /** Empty the map. O(capacity): zeroes the occupancy signal; the columns are left as stale, unreachable numbers. */
+    /** Empty the map. O(1): bumps the live epoch, no slot is written; the columns stay as stale, unreachable numbers. One O(capacity) clear per 2^30 - 1 clears. */
     clear(): void;
 
     /** Iterate live entries in dense slot order, alloc-free. fn is (key, value, map). */

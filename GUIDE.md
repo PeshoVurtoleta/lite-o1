@@ -605,7 +605,7 @@ An exact key -> number MAP over GENERAL INTEGER keys (`|k| <= 2^53`,
 AMORTIZED O(1) (an eviction chain bounded by `MaxLoop = 8*log2(cap)`, then ONE in-place
 O(capacity) re-seed on a dead end -- the max-single-op spike). Fixed capacity, fail closed
 under a 0.90 load ceiling. Values are numbers (any finite number + `+/-Infinity`); `0` is a
-legal key (an occupancy byte is the only emptiness signal). Space is O(capacity) over a
+legal key (a per-slot stamp compared with the live epoch is the only emptiness signal). Space is O(capacity) over a
 sparse / large integer key domain.
 
 **Reach for it when:**
@@ -637,8 +637,7 @@ sparse / large integer key domain.
 **SparseSet vs CuckooMap** (the space contrast): both key on integers, but SparseSet is an
 O(universe)-space DENSE integer SET (membership only, `[0, universe)`), while CuckooMap is an
 O(capacity)-space exact MAP (key -> number) over SPARSE / large integer keys (`|k| <= 2^53`).
-Pick SparseSet when the key range is dense + bounded and you need only membership + an O(1)
-clear; pick CuckooMap when the keys are sparse / large and you need to store a value per key.
+Pick SparseSet when the key range is dense + bounded and you need only membership; pick CuckooMap when the keys are sparse / large and you need to store a value per key.
 For APPROXIMATE membership (false positives OK, no values), neither fits -- reach for
 `@zakkster/lite-filter`.
 

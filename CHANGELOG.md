@@ -4,6 +4,62 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Engine change, repo only until released: `CuckooMap.clear()` is O(1). No public API change (types, results, iteration
+order, seeds, re-seed behaviour and errors are unchanged). The roster stays at twenty-one.
+
+### Changed
+
+- `CuckooMap` storage: the `Uint8Array` occupancy column is replaced by a `Uint32Array` stamp column (private
+  `_stamp`) and a private `_epoch` (starts at 1). A slot is live iff `_stamp[i] === _epoch`; an insert writes the
+  epoch, `delete` writes the dead stamp 0 (no tombstone). Emptiness is still never a 0 key or value (key 0 stays
+  legal). The two `Float64Array` columns are unchanged. Bytes per slot 17 -> 20 (1 + 8 + 8 -> 4 + 8 + 8);
+  DETERMINISTIC: `test/CacheTier.test.js` pins the size model (allocated bytes === 20 x slots).
+- `CuckooMap.clear()` is O(1): it bumps the epoch and resets the size; no slot is written, and the key / value
+  columns stay as they are (unreachable: every read compares the stamp first). The epoch stays in [1, 2^30 - 1]: the
+  clear that would pass the bound refills the stamp column with 0 and restarts at 1, one O(capacity) clear per
+  2^30 - 1 clears. Both branches allocate 0 bytes (the refill is in place). The re-seed is unchanged: still the only
+  allocating `set` path and still O(capacity). DETERMINISTIC: gated in `npm test` by `test/CuckooMapStamp.test.js` (a
+  non-wrap `clear()` leaves the stamp, key and value columns element-equal, so zero slots are written, and moves the
+  epoch by exactly 1; the forced wrap leaves no stale entry) and in `npm run torture` by the lanes
+  'CuckooMap clear' and 'CuckooMap clear wrap' (0 B/op, exact hit pins). CuckooMap is not in the clear()-invariance
+  witness set of the benchmark kit (`CLEAR_WITNESS` in `benchmark/Matrix.mjs`, asserted by
+  `test/Bench.test.mjs`), and `npm run witness` has no CuckooMap `clear()` lane; its O(1) clear is gated by
+  those tests, not witnessed.
+- No speed claim. The lookup cost of the stamp compare against the old byte test is not measured. It is a
+  STATISTICAL claim and waits for the hosted A/B gate (`@zakkster/lite-ab-gate`, not adopted yet).
+- Docs: README and llms.txt now describe the stamp column and the O(1) `clear()` (was: an occupancy byte
+  and an O(capacity) fill), and their torture lane count (41 -> 43), test count and script lists are corrected.
+  GUIDE.md: the emptiness sentence now names the stamp (GUIDE states no `clear()` cost).
+  `O1.d.ts`: two comments only, no type changed. ADR 0017 gains a dated addendum and corrects its storage sentence.
+  ROADMAP section 9: the heading tag, the P1 row and the P1 section record the landing and what each proposed gate
+  became.
+
+### Gates
+
+- `npm run budget` limits raised on purpose (DETERMINISTIC; node v26.8.2). Bytes of bytecode, old -> new: `has`
+  292 -> 353, `delete` 198 -> 217, `clear` 24 -> 57, `forEach` 68 -> 77, `_evict` 231 -> 245. Reason: the stamp
+  compare plus one `_epoch` load; `clear` gains the wrap branch. `_h1`, `_h2`, `_cuHash` and `_cuFmix32` measure
+  equal (22, 22, 103, 70).
+- `npm run torture`: 43 lanes (was 41), all 0 B/op: new 'CuckooMap clear' and 'CuckooMap clear wrap'.
+  `npm run torture:controls` gains step 9: `LITE_O1_TORTURE_BREAK=cuck-clear` arms the two lanes and the run must exit
+  non-zero.
+- New tests (DETERMINISTIC): `test/CuckooMapStamp.test.js` (13 cases), `test/CuckooMapStampParity.test.js` (7 cases:
+  48 traces x 4000 steps = 192,000 ops against the pre-change class copied verbatim) and
+  `test/CuckooMapStampQa.test.js` (26 cases, the boundary suite). `npm test`: 1083 tests (expected by count:
+  1037 + 13 + 7 + 26).
+- `benchmark/CacheTier.mjs` (repo-only): the CuckooMap size model is now touched bytes per slot 9 -> 12 and
+  allocated bytes per slot 17 -> 20, for future runs. The published cache-tier table measured the 1.13.0 build and
+  stays a run record: no cell and no run-record text is edited.
+
+### Tooling
+
+- devDependency `@zakkster/lite-utils` `^1.4.1` (was `^1.1.2`).
+- `npm run audit:import` (repo-only tooling, not in the published package): runs `import-audit` on `O1.js` and
+  checks the `"sideEffects": false` claim, with four must-fail controls (see ROADMAP section 3.6 and the header of
+  `test/audit/import.mjs`). DETERMINISTIC; its own script, NOT part of `npm test` or `npm run verify`.
+
 ## [1.13.1] - 2026-12-08
 
 Patch: documentation and repo-only tooling. No public API change; the only `O1.js` changes since 1.13.0 are the

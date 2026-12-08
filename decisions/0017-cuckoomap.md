@@ -75,11 +75,13 @@ domain the substrate CAN serve.
   boundary is forced to a tagged SMI (`| 0`) so the hot lookup allocates ZERO bytes (a boxed
   `HeapNumber` from a `uint32 >= 2^31` return would otherwise scale scavenges with n -- caught
   by the perf gate). Decorrelation is proven in practice by the differential fuzz not diverging.
-- **`_occ` occupancy byte array is the ONLY emptiness signal.** `0` is a LEGAL key and any
-  finite number a legal value, so emptiness can NEVER be a 0 key / value ("null is not zero").
-  Every slot read checks `_occ[idx]` first. Deletion clears the occupancy byte -- cuckoo needs
-  NO tombstones, because a lookup only ever visits the two home buckets (no probe chain to
-  break).
+- **The stamp column `_stamp` (a `Uint32Array`) against the live `_epoch` is the ONLY
+  emptiness signal.** `0` is a LEGAL key and any finite number a legal value, so emptiness can
+  NEVER be a 0 key / value ("null is not zero"). A slot is live iff `_stamp[idx] === _epoch`,
+  and every slot read compares the stamp first. Deletion writes the dead stamp 0 (never a live
+  epoch) -- cuckoo needs NO tombstones, because a lookup only ever visits the two home buckets
+  (no probe chain to break). (Through v1.13.1 this was a `Uint8Array` occupancy column `_occ`;
+  see the addendum of 2026-12-08.)
 
 ## The in-place re-seed = the max-single-op line
 
@@ -122,3 +124,71 @@ the worst single op, not hiding it behind the flat average.
   byte-identical.
 - Remaining post-1.0 work: SparseTable / StaticRMQ (1.3.0), which carries the "admit static,
   build-once members?" boundary call.
+
+## Addendum 2026-12-08 -- stamped O(1) clear (B1, commit 81be17b, unreleased)
+
+`CuckooMap.clear()` is O(1). The public API is unchanged (get / set / has / delete / forEach,
+iteration order, seeds, re-seed behaviour and errors). Maintainer rulings: Q-EPOCH and Q-CONST,
+2026-12-08.
+
+- **Storage (DETERMINISTIC).** The `Uint8Array` occupancy column `_occ` is gone. Emptiness is a
+  `Uint32Array` stamp column `_stamp` (4 bytes per slot) compared with the private field
+  `_epoch` (starts at 1): a slot is live iff `_stamp[i] === _epoch`. An insert writes the
+  epoch; `delete` writes the dead stamp 0 (no tombstone). Emptiness is still never a 0 key or
+  value. The two `Float64Array` columns are unchanged. Bytes per slot 17 -> 20 (1 + 8 + 8 ->
+  4 + 8 + 8); `test/CacheTier.test.js` pins the size model.
+- **clear() (DETERMINISTIC).** It bumps the epoch and resets the size; no slot is written and
+  the key / value columns stay as they are (unreachable: every read compares the stamp first;
+  numbers only, no references). The epoch stays in [1, 2^30 - 1] (`CUCKOO_EPOCH_MAX`): the
+  clear that would pass the bound refills the stamp column with 0 and restarts at 1, one
+  O(capacity) clear per 2^30 - 1 clears. Gated in `npm test` by `test/CuckooMapStamp.test.js`
+  (a non-wrap clear leaves the stamp, key and value columns element-equal and moves the epoch
+  by exactly 1; the forced wrap leaves no stale entry), `test/CuckooMapStampParity.test.js`
+  (48 traces x 4000 steps = 192,000 ops against the pre-change class copied verbatim) and
+  `test/CuckooMapStampQa.test.js`, and in `npm run torture` by the lanes 'CuckooMap clear' and
+  'CuckooMap clear wrap' (0 B/op, exact hit pins). Both branches allocate 0 bytes (the wrap
+  refill is an in-place fill). The re-seed is unchanged: still the only allocating `set` path (two
+  `Float64Array(cnt)` snapshots), still O(capacity), still the max-single-op line; it keeps its
+  two fills and spends no epochs.
+- **Why 2^30 - 1, and compare-then-increment (EXPECTED, not measured in this cycle).** The
+  bound is chosen so that `_epoch` and every stamp stay small integers (Smis) on 64-bit Node
+  and on pointer-compressed engines (31-bit Smis). The reason is expected V8 behaviour (field
+  representation tracking: a field that leaves the Smi range changes representation once), not
+  a measurement. `clear()` compares first and increments after (`if (this._epoch ===
+  CUCKOO_EPOCH_MAX) { refill; this._epoch = 1; } else this._epoch++;`), so the field never
+  holds 2^30. This differs from the form proposed in ROADMAP (a wrap at 2^32) and from lite-lru
+  ADR 0029 (an `Int32Array` `_gen`, epoch in [1, 2^31 - 1], `++_epoch` then a compare against
+  `INT_MAX`; the increment-then-compare order stores the out-of-range value for one statement
+  before the reset).
+- **Q-CONST (REPORTED; one run per configuration; the cost was not measured).** The first
+  `clear()` of a process generalizes the `_epoch` field from const to mutable. In the evidence
+  run, `shape-diff` read DIFF on `clear` under the no-inlining flags (`_epoch:
+  s{Any;const}->s{Any;mutable}`, 0 sites before and 1 after) and NO-VERDICT on the other
+  targets under default flags; the representation stays Smi. Optimized code that depended on
+  the constant is marked for deoptimization. In the routine driver every after-run then shows 4
+  marks `marking dependent code <Code MAGLEV> ... for deoptimization, reason: dependent field
+  type constness changed` (`set`, `get`, `has`, `delete`; 3 of 3 after-runs of each deopt-diff
+  run, 0 in the before runs), and Maglev compiles each of the four a second time. In a
+  supplementary probe whose first `clear()` comes late (round 400 of 500) the after-runs show 12
+  marks each (3 of 3: the Maglev and the TurboFan code of `set`, `get`, `has`, `delete`,
+  `_evict` and `forEach`) and a second TurboFan compile of `has`, `delete`, `_evict`, `set` and
+  `get`; the before runs show 0. The link between the marks and the `_epoch` generalization is
+  by the reason string and by `_epoch` being the only const -> mutable event the before side
+  lacks: no single trace orders the two. `deopt-diff` read SAME (0 deopts on `has`, `delete`,
+  `_evict`, `forEach`, `get`; `set` 2 / 2) and `alloc-per-op` read SAME on all 7 lanes in both
+  runs (worst peak cell 0.0101 B/op, `delete` after). The ruling: accepted, disclosed here, no
+  engine change. The cost of the recompile was not measured. Run record (maintainer's working
+  notes): `.handoff/evidence/B1/routine/SUMMARY.md`; 2026-12-08, node v26.8.2 darwin-arm64
+  (V8 14.6.202.34-node.28, pointer compression off), `@zakkster/lite-utils` 1.4.3; before build
+  `O1.js` sha256/8 464b2d47 (commit 44c6e36) against after 4ddffd20; host load 3.92 falling to
+  1.94 in pass 1 (PRELIMINARY at lock entry) and 2.02 to 2.51 in pass 2 (QUIET), one other
+  busy node process listed at each lock entry (11.9% CPU in pass 1, 11.6% in pass 2; different
+  pids, not identified), none before any tool run.
+- **Witness scope.** CuckooMap is NOT in the clear()-invariance witness set of the benchmark kit
+  (`CLEAR_WITNESS` in `benchmark/Matrix.mjs`: SparseSet, RingDeque, RandomSet, RingLog; asserted by
+  `test/Bench.test.mjs`), and `npm run witness` (`test/witness.mjs`) has no CuckooMap `clear()`
+  lane. Its O(1) clear is gated by `node:test` and torture (above), not witnessed.
+- **No speed claim.** The lookup cost of the stamp compare against the old byte test is not
+  measured. It is a STATISTICAL claim and waits for the hosted A/B gate
+  (`@zakkster/lite-ab-gate`, not adopted yet). "O(1)" for `clear()` is an operation-count
+  claim.

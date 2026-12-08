@@ -55,8 +55,8 @@ RingLog).
   (|k| <= 2^53) to numbers, via bucketized cuckoo hashing (2 tables x 4 slots). get() /
   has() / delete() are WORST-CASE O(1) (<= 8 slot reads); set() is AMORTIZED O(1) (an
   eviction chain + a rare in-place O(capacity) re-seed -- the max-single-op line). Fixed
-  capacity, fail closed under a 0.90 load ceiling. 0 is a legal key (occupancy byte is the
-  only emptiness signal). O(capacity) space over a sparse / large integer key domain.
+  capacity, fail closed under a 0.90 load ceiling. 0 is a legal key (a per-slot stamp compared
+  with the live epoch is the only emptiness signal). O(capacity) space over a sparse / large integer key domain.
 - `SparseTable` -- class. A zero-GC WORST-CASE O(1)-QUERY STATIC range-minimum / range-maximum
   table (the idempotent-operation sparse table / "StaticRMQ") -- the suite's FIRST static
   build-once/immutable member. query(l, r) is true worst-case O(1) (a floor-log2 via clz32 + two
@@ -909,8 +909,9 @@ when you want to keep only the last N and never block.
   chain + re-seed cannot place, throws [lite-o1] (the load-ceiling reject is a byte-identical
   no-op). No silent growth.
 - Sentinel discipline: 0 is a LEGAL key and any finite number a legal value. Emptiness is
-  signalled ONLY by a Uint8Array occupancy column, NEVER by a 0 key / value ("null is not
-  zero"). Deletion clears the occupancy byte -- cuckoo needs no tombstones.
+  signalled ONLY by a per-slot stamp (the Uint32Array stamp column) compared with the map's
+  live epoch, NEVER by a 0 key / value ("null is not zero"). Deletion writes the dead stamp
+  0 -- cuckoo needs no tombstones.
 - Hash: an inline murmur-style int32 finalizer over the 53-bit key (low 32 bits + high 21
   bits + sign) with two decorrelated per-instance seeds, all int32 math (no coercion, no heap
   double).
@@ -926,10 +927,13 @@ Hot surface:
 - get(k) -> number|undefined  WORST-CASE O(1), <= 8 slot reads. A bad / absent key -> undefined,
                         NEVER throws (typeof-first).
 - has(k) -> boolean     WORST-CASE O(1). A bad / absent key -> false, never throws.
-- delete(k) -> boolean  WORST-CASE O(1): clears the occupancy byte, decrements size. true iff
+- delete(k) -> boolean  WORST-CASE O(1): writes the dead stamp 0, decrements size. true iff
                         present; never throws.
-- clear() -> void       O(capacity): zeroes the occupancy signal (a Uint8Array fill), resets
-                        size. The key / value columns are left as stale, unreachable numbers.
+- clear() -> void       O(1): bumps the live epoch, resets size; no slot is written. The key / value
+                        columns are left as stale, unreachable numbers. The epoch stays in
+                        [1, 2^30 - 1]; the clear that would pass it refills the stamp column with 0
+                        in place (0 B) and restarts at 1: one O(capacity) clear per 2^30 - 1 clears.
+                        DETERMINISTIC: npm test + torture lanes 'CuckooMap clear' / '... clear wrap'.
 - size / capacity (usable) / seed (uint32) / load (size/capacity) -- getters.
 - forEach(fn) -> void   O(capacity) alloc-free scan in DENSE SLOT order; fn is (key, value, map).
 - [Symbol.iterator]()   O(capacity) scan yielding [key, value] tuples; the ONE per-protocol
@@ -1499,10 +1503,10 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
   Fail closed on set (a NEW key past the ceiling / an unplaceable key throws [lite-o1], a
   byte-identical no-op on the load-ceiling reject; a bad key / value throws typeof-first),
   absent / false on the queries get / has / delete (never throw). 0 is a LEGAL key + any finite
-  number a legal value -- emptiness is a Uint8Array occupancy byte, never a 0 sentinel; no
+  number a legal value -- emptiness is a per-slot stamp compared with the live epoch, never a 0 sentinel; no
   tombstones (a lookup visits only the two home buckets). Space O(capacity) over a sparse /
-  large integer key domain (vs SparseSet's O(universe) over a dense one). clear() is O(capacity)
-  (a Uint8Array fill). forEach / [Symbol.iterator] scan in dense slot order (iterator allocates).
+  large integer key domain (vs SparseSet's O(universe) over a dense one). clear() is O(1)
+  (an epoch bump; one O(capacity) refill per 2^30 - 1 clears). forEach / [Symbol.iterator] scan in dense slot order (iterator allocates).
 - SparseTable valid source: a real Array of numbers or a numeric TypedArray, length in [1, 2^26];
   every element typeof 'number' and not NaN (+/-Infinity accepted). STATIC build-once / immutable:
   the source is COPIED into an internal Float64Array (a post-build mutation of the caller's array
@@ -1566,10 +1570,10 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 
 ## Scripts
 
-- npm test           -- 1037 node:test cases (contract + boundary + differential fuzz).
+- npm test           -- 1083 node:test cases (contract + boundary + differential fuzz).
 - npm run test:types -- tsc --noEmit against O1.d.ts.
 - npm run torture    -- lite-leak + lite-gc-profiler: 0 B/op, 0 major GC, leak-free, plus a
-                        scavenge-count lane (max of two windows <= 2 minor GCs; 41 lanes; WindowFoldMinFracPre
+                        scavenge-count lane (max of two windows <= 2 minor GCs; 43 lanes; WindowFoldMinFracPre
                         gated; WindowFoldMinFrac REPORTED, KNOWN CALL-BOUNDARY). maxPauseMs is REPORTED, not gated.
 - npm run torture:controls -- control arms: each torture gate is proven able to fail.
 - npm run torture:d8 -- pointer-compressed d8 scavenge lane (D8 SKIP, exit 0, without one).
@@ -1586,6 +1590,8 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
                         must-fail controls: mutant OVER, limit-1 OVER, wrong node NO-VERDICT.
 - npm run bench:tiers -- cache-tier curve (repo-only benchmark/CacheTier.mjs, not in the
                         published package; REPORTED, gates nothing, NOT part of verify).
+- npm run audit:import -- import side-effect audit of O1.js (repo-only test/audit/import.mjs;
+                        backs `sideEffects: false`; DETERMINISTIC; NOT part of verify).
 
 ## Memory tiers (what the witness does not show)
 
