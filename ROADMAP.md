@@ -225,6 +225,63 @@ the summary (must miss the flatness floor on a sparse high bitset); a
 non-idempotent / unnormalized alias build (must fail the distribution check). If a
 control passes, the gate is decorative.
 
+### 3.6 The engine ROUTINE and the import audit (unit A9, 2026-12-08)
+
+Tooling for both is the devDependency `@zakkster/lite-utils` `^1.4.1` (1.4.3 installed; `dependencies` stays empty and
+none of it is in `files[]`). Call the released CLIs as `./node_modules/.bin/<name>`, require the `VERDICT <v>` line as
+well as the exit code (`alloc-per-op` prints no `VERDICT` line: use its exit code 0 / 1 / 2), and read exit 2
+(`NO-VERDICT`) as "no result": it never counts as a pass.
+
+**Import audit -- `npm run audit:import` (DETERMINISTIC).** `test/audit/import.mjs` runs `import-audit` on `O1.js`
+and proves the `"sideEffects": false` claim of package.json: importing the module leaves behind no changed global,
+watched prototype or constructor static (record kind G), no open handle (H), no `process.env` key (E), no process
+listener (L), no changed export of `node:fs` / `node:url` / `node:async_hooks` (M) and no invalidated V8 protector
+cell (P). Exit 0 `VERDICT CLEAN`; exit 1 `VERDICT DIRTY` (a finding on `O1.js`) or `VERDICT CONTROL-FAILED`; exit 2
+`VERDICT NO-VERDICT`. Four controls run after a CLEAN lane (the live file is never written; C0, C1 and C2 audit
+copies in a temp dir, C3 is a refused call that imports nothing): C0 a byte-identical copy must read CLEAN; C1 a copy
+that sets `globalThis.__liteO1 = 1` and C2 a copy that sets `Array.prototype.__x = 1` must each read DIRTY with that
+finding named; C3 a refused tool call must read NO-VERDICT. A C0 / C1 / C2 control that reads NO-VERDICT makes the
+whole run NO-VERDICT. The tool gives a verdict on node majors 24, 26 and 27 only; on any other major the run ends
+NO-VERDICT (exit 2). Young GCs during the import are REPORTED and gate nothing.
+What the tool does not detect is listed in lite-utils `llms.txt`, Known limits (its LEDGER #182).
+Maintainer ruling 2026-12-08: it is its own script, outside `npm test` and NOT called by `npm run verify` (the
+`npm run budget` precedent). It is required at every unit boundary that edits `O1.js` and at release prep: a DIRTY is
+a blocker; a NO-VERDICT is reported and stays open, it is not a pass.
+
+**ROUTINE for every engine session** (a unit that edits `O1.js`). Freeze the "before" build first. The coder then runs,
+before vs after:
+- the DETERMINISTIC gates: `npm run budget` (bytecode length per gated method; an OVER is a blocker unless the spec
+  raises that limit on purpose, new limit + reason in the CHANGELOG), `npm run audit:import`, and the torture gate;
+- REPORTED evidence for the reviewer brief, never a pass / fail: `deopt-diff` (file mode), `inlining-budget-diff`
+  (driver mode; its ref / file modes are lite-signal-shaped), `alloc-per-op` A/B (one lane per touched method, a
+  B/op table), and, since the devDependency moved to 1.4.x, `shape-diff` and `code-size-diff`;
+  `allocation-diff --zero` is a second opinion for allocation leads only.
+- `shape-diff --fn LIST before/driver.mjs after/driver.mjs`: did the shape instability of the named functions change
+  (maps, elements kinds, field generalizations). Driver mode only; exit 0 SAME / 1 DIFF / 2 NO-VERDICT. A unit that
+  ADDS fields (B1 `_stamp` / `_epoch`, B5 `_s4` / `_n`) also runs it with `--include-transitions`: by the tool's docs
+  a constructor field add can read SAME / NO-VERDICT in default mode. Its documented blind spot: a single cold call
+  (`Array.prototype.push(1.5)` once) emits no trace line, so two drivers that differ only by it read SAME.
+- `code-size-diff --fn LIST before/driver.mjs after/driver.mjs`: native code bytes per tier for the named functions
+  (default tiers on this node: turbo,maglev). Exit 0 SAME / 1 DIFF / 2 NO-VERDICT; the sizes are REPORTED. It sits
+  beside `npm run budget`, which stays the DETERMINISTIC bytecode gate; a DIFF says the machine code changed, not why.
+- Layout for both: one directory per side, each holding its own `driver.mjs` and its own `O1.js` (before = the frozen
+  build, after = a copy of the edited file), the driver importing the LITERAL path `./O1.js`. One member per driver.
+- Observed on a no-op pair (the frozen `O1.js` 464b2d47 on both sides, a CuckooMap driver; one run of each tool per
+  configuration, node v26.8.2 (darwin-arm64, V8 14.6.202.34), lite-utils 1.4.3, 2026-12-08, host PRELIMINARY; logs
+  in `.handoff/evidence/A9/`):
+  - `has`, `delete`, `_evict`, driven by 400 rounds of fill / probe / half-delete on a map filled to 90% of its
+    capacity: SAME on both tools (exit 0).
+  - a target the driver never calls: NO-VERDICT on both (`no execution evidence` / `no compile ... never called`).
+  - `clear` (24 B of bytecode) read NO-VERDICT on both tools after 400 calls and again after 30,400 calls (no
+    optimizing compile of its own); with `--v8-flags "--no-turbo-inlining --no-maglev-inlining"` it read SAME on
+    both. A method that reads NO-VERDICT this way may therefore need those flags; sizes taken with them are not
+    comparable with default-flag sizes (`has` turbo: 1468 B default, 2008 B with the flags).
+  - one NO-VERDICT target makes the whole run NO-VERDICT, so a target that needs other flags goes in its own run.
+  - a pair whose drivers reach the build by different relative paths (`./O1.js` vs `../before/O1.js`) read
+    code-size-diff NO-VERDICT `moved`; hence the layout rule above.
+  - `has` / `delete` / `clear` also exist in other members; with one member per driver no target read ambiguous.
+    Methods named `get` / `set` were not probed (bytecode-budget drops them: node compiles functions of those names).
+
 ---
 
 ## 4. Session order
