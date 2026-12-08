@@ -34,6 +34,7 @@
     "budget": "node test/budget/run.mjs",
     "bench": "node benchmark/Bench.mjs",
     "bench:report": "node benchmark/Bench.mjs && node benchmark/Report.mjs",
+    "bench:tiers": "node benchmark/CacheTier.mjs",
     "demo": "node --expose-gc --test demo/Demo.test.mjs",
     "demo:serve": "node demo/serve.mjs",
     "verify": "npm test && npm run test:types && npm run torture && npm run torture:controls && npm run torture:d8 && npm run witness && npm run test:perf"

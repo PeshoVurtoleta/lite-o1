@@ -4,6 +4,30 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Documentation and repo-only tooling. No public API change; `O1.js` is unchanged. Patch-level.
+
+### Added
+
+- `npm run bench:tiers` (repo-only `benchmark/CacheTier.mjs`; not in the published package, not part of `npm test`
+  or `npm run verify`). It reports a sequential lane and a random lane for SparseSet `has`, UnionFind `find`,
+  CuckooMap `has`, BitSet `test` and RankSelect `rank1` over a fixed x4 ladder of working-set size targets (16 KiB to
+  256 MiB, `--deep` adds 1 GiB and runs 2^21 ops per rep), median of 9 reps of 2^20 ops with min / max / first rep, each point labelled
+  L1 / L2 / L3 / DRAM from cache sizes read from the host (`unknown` when unreadable). REPORTED tier: it gates
+  nothing and has no threshold.
+- `test/CacheTier.test.js`: gates the deterministic properties only (the key stream, the tier labeller against
+  supplied cache sizes, no scavenge over two 2^20-op windows and no retained bytes in the timed kernels, the
+  structural row fields against an injected clock, the package.json script pins). No timing threshold.
+  `npm test`: 1037 tests (expected by count: 969 + 68).
+
+### Changed
+
+- README and llms.txt: a disclosure that the O(1) witness checks the constant in operation count, not equal wall
+  time per op at every size, with the memory-tier tool described. The wording "witnesses its constant" is
+  unchanged and is now scoped by that disclosure.
+- No curve figures are published in this entry.
+
 ## [1.13.0] - 2026-12-07
 
 Nine new `BitSet` methods (relations, counts, reverse cursor). Public API otherwise unchanged; the roster stays at

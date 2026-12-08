@@ -359,6 +359,23 @@ The analytical anchor: **ops/ms that stays flat as n grows is the empirical witn
 
 SparseSet's contiguous typed-array layout streams flat -- its ops/ms barely moves from n=1e3 to n=1e7 -- while the `Set`'s hash table scatters across an ever-larger backing store until each lookup is a cache miss, so its ops/ms falls ~9x across the sweep and SparseSet's lead *grows* with n (2x to 21x). **Honest gate domain:** ops/ms is a hardware signal, so the two unrepresentative endpoints are displayed but excluded from the gate -- n=1e3 is a pure-L1 micro-case that turbo-spikes (an unstable flatness denominator), and n=1e7 is the memory wall, where the 8*n-byte arrays exceed cache and you measure DRAM latency rather than the algorithm. The gate is computed over the steady, cache-resident window `1e4 <= n <= 1e6` and fails the build if SparseSet flatness drops below `0.70`, the foil fails to decay below `0.55`, or the ratio falls under `1.5x` at any gated size -- so a regression that quietly ruins the constant fails as loudly as a broken test. (Absolute ops/ms is machine-specific; reproduce on your own hardware.)
 
+### What the witness does not show: memory tiers
+
+The witness walks its keys in order, so the prefetcher streams memory in and the line stays flat. What that checks is that the constant is constant in OPERATION COUNT: there is no hidden O(log n) or O(n) term. It is NOT a statement that one op costs the same wall time at every size. With keys in no particular order every lookup is a fresh load from wherever the backing arrays live, and the time per op is expected to step up when the working set outgrows a cache level.
+
+`npm run bench:tiers` (repo-only `benchmark/CacheTier.mjs`; not in the published package, not part of `npm test` or `npm run verify`) measures that step. It times a sequential lane and a random lane (the top bits of a 32-bit LCG state, generated in the loop with no key buffer; the stream does not repeat inside a run) for five members -- SparseSet `has`, UnionFind `find` (flattened), CuckooMap `has` (half full), BitSet `test`, RankSelect `rank1` -- with every lookup a hit, over a fixed x4 ladder of working-set size targets from 16 KiB to 256 MiB (`--deep` adds 1 GiB and runs 2^21 ops per rep). Each point is the median of 9 reps of 2^20 ops, with min / max / first rep shown, and is labelled L1 / L2 / L3 / DRAM from cache sizes the script READS from the host (macOS `sysctl`, Linux sysfs); a host it cannot read is labelled `unknown`, never guessed. The other sixteen of the twenty-one are left out, each for a stated reason (the structure, not the caller, picks the next slot; same sparse/dense substrate as SparseSet; the op draws its own index; or the working set is not a function of n alone); the script prints the list. It is separate from benchmark dimension D4 (`npm run bench`), whose SparseSet and UnionFind random-lookup ratio is labelled with NOMINAL cache bands from fixed byte thresholds, the same on every machine. The output is marked PRELIMINARY unless the caller passes `--host-quiet` or sets `LITE_O1_HOST_QUIET=1`; the script does not verify that claim.
+
+How to read it:
+
+- Compare DOWN a column, not across lanes: the two lanes differ by more than memory order (key generation, key-dependent branches).
+- Readings are THROUGHPUT with independent keys (misses overlap), so a row can sit below one miss latency.
+- The thread is not pinned. On macOS a two-class CPU is labelled by the performance class and a point is flagged when the efficiency class would label it differently; on Linux only cpu0's caches are read, so a second core class is neither labelled nor flagged.
+- BitSet and RankSelect cap at 2^25 bits (about 4 MiB of bits), so on a host with a larger last-level cache they do not leave it.
+
+Tier and status: this is a REPORTED measurement with host details recorded (date, CPU, cache sizes, Node, load, other busy node processes, rep counts). It gates nothing and has no threshold. Its deterministic properties ARE gated in `npm test` (`test/CacheTier.test.js`): the key stream, the tier labeller against supplied cache sizes, no scavenge over two 2^20-op windows and no retained bytes in the timed kernels, and structural row fields that stay identical under injected clocks. Neither the tool nor its test compares a time against a threshold.
+
+Reference host layout, read from `sysctl` on 2026-12-08 (facts about the host, not timings): Apple M4 Pro; performance class L1d 128 KiB, L2 16 MiB shared by 4 cores; efficiency class L1d 64 KiB, L2 4 MiB; no L3; 128-byte cache line; 16 KiB pages. No ns/op table is printed here yet; run the command to get your host's curve.
+
 ---
 
 ## RingDeque
@@ -1910,7 +1927,7 @@ WindowFoldUint32 is the BITWISE / MASKING window engine -- the sibling `WindowFo
 
 ## Testing
 
-**969 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
+**1037 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
 
 ```bash
 npm test           # node:test cases (contract + boundary + differential fuzz)
@@ -1923,6 +1940,7 @@ npm run test:perf  # @zakkster/lite-perf-gate: hard zero-alloc scavenge-scaling 
 npm run verify     # the publish gate, in order: test, test:types, torture, torture:controls,
                    #   torture:d8, witness, test:perf
 npm run budget     # bytecode-length gate per member (node v26.8.2 only; NOT part of verify)
+npm run bench:tiers # cache-tier curve (repo-only benchmark/CacheTier.mjs; REPORTED, gates nothing; NOT part of verify)
 ```
 
 `budget` runs `bytecode-budget` from the devDependency `@zakkster/lite-utils` on one driver per member
@@ -1994,6 +2012,7 @@ ADR [`0009`](./decisions/0009-benchmark-suite.md) and
 ```bash
 npm run bench          # run all 112 (member x dimension) cells, one child process each
 npm run bench:report   # the above, then render a zero-dep HTML report (hand-rolled SVG)
+npm run bench:tiers    # cache-tier curve: seq vs random keys per memory tier; REPORTED, gates nothing
                        #   -> benchmark/report.html (open it for the full charts + tables)
 ```
 

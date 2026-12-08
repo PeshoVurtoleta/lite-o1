@@ -1566,7 +1566,7 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 
 ## Scripts
 
-- npm test           -- 969 node:test cases (contract + boundary + differential fuzz).
+- npm test           -- 1037 node:test cases (contract + boundary + differential fuzz).
 - npm run test:types -- tsc --noEmit against O1.d.ts.
 - npm run torture    -- lite-leak + lite-gc-profiler: 0 B/op, 0 major GC, leak-free, plus a
                         scavenge-count lane (max of two windows <= 2 minor GCs; 41 lanes; WindowFoldMinFracPre
@@ -1584,6 +1584,24 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
                         drivers in test/budget/, maxima in test/budget/limits.json, node
                         v26.8.2 only, NOT in verify; exit 2 NO-VERDICT is never a pass);
                         must-fail controls: mutant OVER, limit-1 OVER, wrong node NO-VERDICT.
+- npm run bench:tiers -- cache-tier curve (repo-only benchmark/CacheTier.mjs, not in the
+                        published package; REPORTED, gates nothing, NOT part of verify).
+
+## Memory tiers (what the witness does not show)
+
+The witness walks keys in order, so the prefetcher streams memory in and the line stays flat. That
+checks the constant is constant in OPERATION COUNT (no hidden O(log n) or O(n) term); it is not a
+statement that one op costs the same wall time at every size. With keys in no particular order the
+time per op is expected to step up when the working set outgrows a cache level.
+`npm run bench:tiers`
+(repo-only benchmark/CacheTier.mjs; not in the published package, not part of npm test or verify)
+measures a sequential lane and a random lane for SparseSet has, UnionFind find, CuckooMap has,
+BitSet test and RankSelect rank1 over a fixed x4 ladder of working-set size targets (16 KiB to 256 MiB;
+--deep adds 1 GiB and runs 2^21 ops per rep), median of 9 reps of 2^20 ops, each point labelled L1 / L2 / L3 / DRAM from cache
+sizes read from the host (unreadable -> unknown). It is a REPORTED measurement with host details recorded and
+gates nothing; its deterministic properties (key stream, tier labeller, no scavenge over two
+2^20-op windows, no retained bytes) are checked in npm test (test/CacheTier.test.js). No ns/op
+table is printed here yet; run the command for your host.
 
 ## Witness gate (locked)
 
