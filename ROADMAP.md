@@ -774,7 +774,7 @@ reproduces it under `quiet-lock.mjs`.
 | --- | --- | --- | --- | --- |
 | **P1** | CuckooMap stamped clear: O(capacity) -> O(1) | `O1.js:3165` (`_occ = new Uint8Array(total)`), `:3326` (`clear() { this._occ.fill(0); ... }`) | tiny | the hot-path cost of `_stamp[i] === _epoch` against `_occ[i] === 1` (A/B, STATISTICAL tier) |
 | **P2** | BitSet summary-guided clear: O(W) -> O(non-empty words + summary) | `O1.js:3849-3855` (`clear()` fills `_w`, `_s1`, `_s2`, `_s3`) | tiny | none |
-| **P3** | Cache-tier disclosure curve: random-key ns/op per member and size, labelled by memory tier | witness output + benchmark v3 tier labels | small | the wording change for "witnesses its constant" in README / GUIDE |
+| **P3** | Cache-tier disclosure curve: random-key ns/op per member and size, labelled by memory tier | witness output + benchmark v3 tier labels | small | SETTLED 2026-12-08 (maintainer): keep "witnesses its constant", add ONE scoped disclosure |
 
 ### P1 -- CuckooMap stamped clear
 
@@ -807,6 +807,15 @@ reproduces it under `quiet-lock.mjs`.
 
 ### P3 -- cache-tier disclosure curve
 
+- Status: LANDED in `bafa2ec` (unit B2-cachetier, 2026-12-08): the tool `benchmark/CacheTier.mjs`
+  (`npm run bench:tiers`, repo-only), its deterministic gate `test/CacheTier.test.js` (68 cases in
+  `npm test`, no timing threshold) and the disclosure in README / llms.txt. Unit B2-table then
+  published the measured table (README "What the witness does not show: memory tiers" and
+  llms.txt: two curves from one run on 2026-12-08, the host judged QUIET by `quiet-lock.mjs` at
+  its start while curve 1's own start check listed one other node process at 16.7% CPU, taken
+  without `--strict`; REPORTED tier) and added the disclosure to GUIDE.md.
+- Rulings (maintainer, 2026-12-08): D-WORDING keep "witnesses its constant" and add ONE scoped
+  disclosure; D-NUMBERS no figure until a quiet run; D-TABLE "Publish the table" from that run.
 - Why: the witnesses walk keys sequentially, so the prefetcher hides misses. With random keys,
   SparseSet `has()` got ~17x slower from 1e4 to 1e7 entries in the source run (REPORTED). The O(1)
   claim is about operation count, not wall time across memory tiers, and the docs should say so.

@@ -20,13 +20,24 @@ Documentation and repo-only tooling. No public API change; `O1.js` is unchanged.
   supplied cache sizes, no scavenge over two 2^20-op windows and no retained bytes in the timed kernels, the
   structural row fields against an injected clock, the package.json script pins). No timing threshold.
   `npm test`: 1037 tests (expected by count: 969 + 68).
+- README ("What the witness does not show: memory tiers") and llms.txt: one measured cache-tier table from the
+  reference host -- per member and working-set size, sequential and random lane, both curves of the run printed
+  side by side (nothing averaged), with reading notes. Measured 2026-12-08T00:17Z on an Apple M4 Pro (performance
+  class L1d 128 KiB, L2 16 MiB per 4 cores; efficiency class L1d 64 KiB, L2 4 MiB; no L3), Node v26.8.2,
+  `benchmark/CacheTier.mjs` sha256 prefix `c5f14d96`, 2 curves in one lock hold, median of 9 reps of 2^20 ops per
+  point, 1-minute load 2.00 at the start against an idle baseline of 1.34 (the host lock judged the host QUIET at
+  the start; curve 1's own start check listed one other node process at 16.7% CPU; taken without the lock's
+  `--strict` mode). On that run the random-lane median grew 13.3x to 13.6x (SparseSet `has`) and about 7x
+  (UnionFind `find`) from the 16 KiB row to the 256 MiB row while the sequential lane stayed level. REPORTED tier:
+  a measurement on that host, gating nothing.
 
 ### Changed
 
 - README and llms.txt: a disclosure that the O(1) witness checks the constant in operation count, not equal wall
   time per op at every size, with the memory-tier tool described. The wording "witnesses its constant" is
   unchanged and is now scoped by that disclosure.
-- No curve figures are published in this entry.
+- GUIDE.md: the same disclosure under "The one question every member answers", and the `npm run bench:tiers` line
+  in its script list.
 
 ## [1.13.0] - 2026-12-07
 

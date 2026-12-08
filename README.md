@@ -374,7 +374,81 @@ How to read it:
 
 Tier and status: this is a REPORTED measurement with host details recorded (date, CPU, cache sizes, Node, load, other busy node processes, rep counts). It gates nothing and has no threshold. Its deterministic properties ARE gated in `npm test` (`test/CacheTier.test.js`): the key stream, the tier labeller against supplied cache sizes, no scavenge over two 2^20-op windows and no retained bytes in the timed kernels, and structural row fields that stay identical under injected clocks. Neither the tool nor its test compares a time against a threshold.
 
-Reference host layout, read from `sysctl` on 2026-12-08 (facts about the host, not timings): Apple M4 Pro; performance class L1d 128 KiB, L2 16 MiB shared by 4 cores; efficiency class L1d 64 KiB, L2 4 MiB; no L3; 128-byte cache line; 16 KiB pages. No ns/op table is printed here yet; run the command to get your host's curve.
+Reference host layout, read from `sysctl` on 2026-12-08 (facts about the host, not timings): Apple M4 Pro; performance class L1d 128 KiB, L2 16 MiB shared by 4 cores; efficiency class L1d 64 KiB, L2 4 MiB; no L3; 128-byte cache line; 16 KiB pages. The table below was measured on this host; run the command to get your host's curve.
+
+**One measured run: the reference host, 2026-12-08.** Two default curves were run back to back and both are printed side by side; nothing is averaged across them. Unit: ns/op, each cell the median of 9 reps of 2^20 ops. `target` is the ladder rung, `n` the size the instance is built with (capacity for CuckooMap, bits for BitSet and RankSelect), `bytes` the working set the op touches, and `tier P / E` its label by the performance class, then by the efficiency class. The last column is the lowest and the highest single rep of the random lane over both curves (18 reps). These are readings from one host under the load recorded below, not a property of the library: another host, or another run on this one, gives other numbers.
+
+**SparseSet `has`**
+
+| target | n | bytes | tier P / E | seq, curve 1 | seq, curve 2 | random, curve 1 | random, curve 2 | random, lowest - highest rep |
+|---:|---:|---:|:---|---:|---:|---:|---:|:---:|
+| 2^14 | 2^11 | 16384 | L1 / L1 | 1.12 | 1.21 | 1.10 | 1.12 | 1.08 - 1.13 |
+| 2^16 | 2^13 | 65536 | L1 / L1 | 1.33 | 1.12 | 1.09 | 1.10 | 1.08 - 1.12 |
+| 2^18 | 2^15 | 262144 | L2 / L2 | 1.13 | 1.34 | 1.37 | 1.39 | 1.36 - 1.43 |
+| 2^20 | 2^17 | 1048576 | L2 / L2 | 1.14 | 1.32 | 1.48 | 1.53 | 1.47 - 1.57 |
+| 2^22 | 2^19 | 4194304 | L2 / L2 | 1.13 | 1.25 | 1.67 | 1.83 | 1.57 - 1.83 |
+| 2^24 | 2^21 | 16777216 | L2 / DRAM | 1.14 | 1.13 | 3.44 | 3.28 | 3.25 - 4.91 |
+| 2^26 | 2^23 | 67108864 | DRAM / DRAM | 1.10 | 1.16 | 12.88 | 12.74 | 12.66 - 14.43 |
+| 2^28 | 2^25 | 268435456 | DRAM / DRAM | 1.09 | 1.10 | 14.88 | 14.89 | 14.83 - 15.10 |
+
+**UnionFind `find`**
+
+| target | n | bytes | tier P / E | seq, curve 1 | seq, curve 2 | random, curve 1 | random, curve 2 | random, lowest - highest rep |
+|---:|---:|---:|:---|---:|---:|---:|---:|:---:|
+| 2^14 | 2^12 | 16384 | L1 / L1 | 1.60 | 1.71 | 1.56 | 1.57 | 1.55 - 1.58 |
+| 2^16 | 2^14 | 65536 | L1 / L1 | 1.60 | 1.59 | 1.57 | 1.55 | 1.50 - 1.59 |
+| 2^18 | 2^16 | 262144 | L2 / L2 | 1.64 | 1.62 | 1.60 | 1.80 | 1.54 - 1.81 |
+| 2^20 | 2^18 | 1048576 | L2 / L2 | 1.60 | 1.62 | 1.75 | 1.95 | 1.69 - 1.97 |
+| 2^22 | 2^20 | 4194304 | L2 / L2 | 1.60 | 1.63 | 1.83 | 1.85 | 1.73 - 1.87 |
+| 2^24 | 2^22 | 16777216 | L2 / DRAM | 1.64 | 1.64 | 3.06 | 2.90 | 2.88 - 3.12 |
+| 2^26 | 2^24 | 67108864 | DRAM / DRAM | 1.62 | 1.56 | 9.87 | 9.90 | 9.84 - 10.06 |
+| 2^28 | 2^26 | 268435456 | DRAM / DRAM | 1.55 | 1.58 | 11.32 | 11.34 | 11.23 - 11.37 |
+
+**CuckooMap `has`**
+
+| target | n | bytes | tier P / E | seq, curve 1 | seq, curve 2 | random, curve 1 | random, curve 2 | random, lowest - highest rep |
+|---:|---:|---:|:---|---:|---:|---:|---:|:---:|
+| 2^14 | 2^9 | 9216 | L1 / L1 | 4.02 | 4.03 | 22.21 | 22.44 | 21.88 - 23.12 |
+| 2^16 | 2^11 | 36864 | L1 / L1 | 4.21 | 4.02 | 21.90 | 21.81 | 21.35 - 22.21 |
+| 2^18 | 2^13 | 147456 | L2 / L2 | 7.08 | 7.72 | 22.70 | 22.37 | 21.81 - 23.26 |
+| 2^20 | 2^15 | 589824 | L2 / L2 | 13.86 | 14.38 | 25.67 | 25.81 | 24.63 - 25.98 |
+| 2^22 | 2^17 | 2359296 | L2 / L2 | 17.14 | 17.48 | 26.41 | 26.16 | 25.51 - 26.60 |
+| 2^24 | 2^19 | 9437184 | L2 / DRAM | 17.97 | 18.24 | 27.72 | 27.48 | 27.02 - 28.05 |
+| 2^26 | 2^21 | 37748736 | DRAM / DRAM | 23.66 | 23.15 | 36.30 | 36.25 | 34.96 - 38.62 |
+| 2^28 | 2^23 | 150994944 | DRAM / DRAM | 37.16 | 38.49 | 54.83 | 54.31 | 53.71 - 57.07 |
+
+**BitSet `test`**
+
+| target | n | bytes | tier P / E | seq, curve 1 | seq, curve 2 | random, curve 1 | random, curve 2 | random, lowest - highest rep |
+|---:|---:|---:|:---|---:|---:|---:|---:|:---:|
+| 2^14 | 2^17 | 16384 | L1 / L1 | 0.72 | 0.74 | 1.01 | 1.03 | 0.96 - 1.07 |
+| 2^16 | 2^19 | 65536 | L1 / L1 | 0.94 | 0.85 | 1.01 | 1.03 | 0.99 - 1.05 |
+| 2^18 | 2^21 | 262144 | L2 / L2 | 0.73 | 0.74 | 1.02 | 1.02 | 1.01 - 1.04 |
+| 2^20 | 2^23 | 1048576 | L2 / L2 | 0.74 | 0.75 | 1.03 | 1.03 | 1.02 - 1.04 |
+| 2^22 | 2^25 | 4194304 | L2 / L2 | 0.75 | 0.86 | 1.04 | 1.04 | 0.95 - 1.05 |
+
+No row at 2^24, 2^26, 2^28: the constructor cap is reached first (`ctor-cap` in the output).
+
+**RankSelect `rank1`**
+
+| target | n | bytes | tier P / E | seq, curve 1 | seq, curve 2 | random, curve 1 | random, curve 2 | random, lowest - highest rep |
+|---:|---:|---:|:---|---:|---:|---:|---:|:---:|
+| 2^14 | 2^16 | 8464 | L1 / L1 | 9.39 | 9.38 | 19.68 | 19.55 | 19.07 - 19.84 |
+| 2^16 | 2^18 | 33808 | L1 / L1 | 9.29 | 9.36 | 19.43 | 19.65 | 18.88 - 19.88 |
+| 2^18 | 2^20 | 135184 | L2 / L2 | 9.37 | 9.38 | 19.71 | 19.51 | 19.14 - 19.94 |
+| 2^20 | 2^22 | 540688 | L2 / L2 | 9.33 | 9.35 | 19.54 | 19.83 | 19.17 - 21.44 |
+| 2^22 | 2^24 | 2162704 | L2 / L2 | 9.41 | 9.40 | 19.47 | 19.60 | 19.14 - 19.91 |
+
+No row at 2^24, 2^26, 2^28: the constructor cap is reached first (`ctor-cap` in the output).
+
+What this run shows, read down a column:
+
+- SparseSet `has` and UnionFind `find`: the sequential lane does not step with size (1.09 to 1.34 and 1.55 to 1.71 ns/op over every row of both curves). The random lane does. SparseSet reads 1.09 to 1.12 in the L1 rows, 1.37 to 1.83 in the rows both classes label L2, 3.28 to 3.44 at 16 MiB (L2 for the performance class, DRAM for the efficiency class) and 12.74 to 14.89 in the DRAM rows; UnionFind reads 1.55 to 1.57, 1.60 to 1.95, 2.90 to 3.06 and 9.87 to 11.34 over the same groups. From the smallest row to the largest, the random-lane median grew 13.3x to 13.6x (SparseSet) and about 7x (UnionFind) over the two curves.
+- CuckooMap `has`: in the two L1 rows the random lane already reads 21.81 to 22.44 ns/op against 4.02 to 4.21 sequential. Both lanes are inside L1 there, so that gap is not a memory tier. The tool's notes name lane differences that are not cache behaviour (the random key costs more to generate; the slot scan branches on the key; the sequential key order repeats every n ops while the random stream does not), and this run does not separate them. Over the rows the performance class labels L1 or L2 the random lane moves from 21.81 to 27.72 ns/op, then reads 36.25 to 54.83 in the DRAM rows. Its sequential lane rises too (4.02 to 38.49), already from 4.02 to 17.48 inside the rows both classes label L1 or L2, where the random lane moves from 21.81 to 26.41. The hash scatters keys, so that lane is not sequential in memory; this run does not isolate what makes it rise.
+- BitSet `test` and RankSelect `rank1`: no measured row leaves L2 on this host under either class label (the largest working sets are 4194304 and 2162704 bytes; the constructor cap comes before the next rung), and the random lane is level across them (1.01 to 1.04 and 19.43 to 19.83 ns/op). This run says nothing about either member past L2.
+- Curve to curve: the largest relative difference between the two curves on one row is about 19% (1.13 against 1.34 ns/op; SparseSet, sequential, 2^18) and about 12% (1.60 against 1.80; UnionFind, random, 2^18). A relative difference of that size between two rows is not a tier reading.
+
+Run record: 2026-12-08T00:17Z; Apple M4 Pro with the cache sizes above, 12 cores; Node v26.8.2; lite-o1 1.13.0 (`O1.js` sha256 prefix `acbfe0be`); `benchmark/CacheTier.mjs` sha256 prefix `c5f14d96`; 2 curves in one lock hold, about 9 s each; each point the median of 9 reps of 2^20 ops. 1-minute load: 2.00 before curve 1, 1.93 after it and 1.85 after curve 2, against an idle baseline of 1.34 measured on this host. The maintainer's host lock (`quiet-lock.mjs`, which serializes timed runs and compares the load with that baseline) judged the host QUIET at the start, and the curves carry `--host-quiet` on that verdict. The run was taken without the lock's `--strict` mode; an earlier strict attempt was refused as NOISY (load 2.33, another node process at 122.5% CPU) and produced no numbers. Curve 1's own start check listed one other node process at 16.7% CPU; curve 2's listed none. REPORTED tier: these figures gate nothing.
 
 ---
 

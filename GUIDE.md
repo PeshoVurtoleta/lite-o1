@@ -23,6 +23,11 @@ lite-o1's answer is the O(1) Witness: ops/ms that stays flat as `n` grows is the
 empirical witness of O(1). Every "reach for it" below is conditional on the witness staying above its
 flatness floor for YOUR workload -- run `npm run witness` and read the shape.
 
+Flat here means constant in OPERATION COUNT. The witness walks keys in order, so it does not
+show memory tiers: with keys in no particular order the time per op is expected to step up when the
+working set outgrows a cache level. `npm run bench:tiers` measures that curve on your host (README,
+"What the witness does not show: memory tiers", which also prints one measured table from a named host).
+
 ---
 
 ## Which member? (decision flowchart)
@@ -1477,6 +1482,7 @@ the timing wheels): **ten members x 8 dimensions = 80 cells**:
 ```bash
 npm run bench          # all 80 (member x dimension) cells, one child process each
 npm run bench:report   # renders a zero-dep HTML report -> benchmark/report.html
+npm run bench:tiers    # cache-tier curve: seq vs random keys per memory tier (REPORTED, gates nothing)
 ```
 
 The suite is a full-rigor "Bench v2" (ADR [`0009`](./decisions/0009-benchmark-suite.md)

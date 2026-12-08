@@ -1600,8 +1600,77 @@ BitSet test and RankSelect rank1 over a fixed x4 ladder of working-set size targ
 --deep adds 1 GiB and runs 2^21 ops per rep), median of 9 reps of 2^20 ops, each point labelled L1 / L2 / L3 / DRAM from cache
 sizes read from the host (unreadable -> unknown). It is a REPORTED measurement with host details recorded and
 gates nothing; its deterministic properties (key stream, tier labeller, no scavenge over two
-2^20-op windows, no retained bytes) are checked in npm test (test/CacheTier.test.js). No ns/op
-table is printed here yet; run the command for your host.
+2^20-op windows, no retained bytes) are checked in npm test (test/CacheTier.test.js). Run the
+command for your host's curve; one measured run from a named host follows.
+
+One measured run (the reference host, 2026-12-08; REPORTED, gates nothing). These are readings from
+one host under the recorded load, not a property of the library: another host, or another run on
+this one, gives other numbers. Two default curves were run back to back; BOTH are shown as
+"curve 1 / curve 2" and nothing is averaged across them. Unit ns/op, each value the median of 9
+reps of 2^20 ops. Columns: target (ladder rung), n (the size the instance is built with: capacity
+for CuckooMap, bits for BitSet and RankSelect), bytes touched, tier by the performance class / by
+the efficiency class, sequential lane, random lane.
+
+SparseSet has
+  2^14  2^11       16384  L1 / L1       1.12 / 1.21     1.10 / 1.12
+  2^16  2^13       65536  L1 / L1       1.33 / 1.12     1.09 / 1.10
+  2^18  2^15      262144  L2 / L2       1.13 / 1.34     1.37 / 1.39
+  2^20  2^17     1048576  L2 / L2       1.14 / 1.32     1.48 / 1.53
+  2^22  2^19     4194304  L2 / L2       1.13 / 1.25     1.67 / 1.83
+  2^24  2^21    16777216  L2 / DRAM     1.14 / 1.13     3.44 / 3.28
+  2^26  2^23    67108864  DRAM / DRAM   1.10 / 1.16    12.88 / 12.74
+  2^28  2^25   268435456  DRAM / DRAM   1.09 / 1.10    14.88 / 14.89
+UnionFind find
+  2^14  2^12       16384  L1 / L1       1.60 / 1.71     1.56 / 1.57
+  2^16  2^14       65536  L1 / L1       1.60 / 1.59     1.57 / 1.55
+  2^18  2^16      262144  L2 / L2       1.64 / 1.62     1.60 / 1.80
+  2^20  2^18     1048576  L2 / L2       1.60 / 1.62     1.75 / 1.95
+  2^22  2^20     4194304  L2 / L2       1.60 / 1.63     1.83 / 1.85
+  2^24  2^22    16777216  L2 / DRAM     1.64 / 1.64     3.06 / 2.90
+  2^26  2^24    67108864  DRAM / DRAM   1.62 / 1.56     9.87 / 9.90
+  2^28  2^26   268435456  DRAM / DRAM   1.55 / 1.58    11.32 / 11.34
+CuckooMap has
+  2^14  2^9         9216  L1 / L1       4.02 / 4.03    22.21 / 22.44
+  2^16  2^11       36864  L1 / L1       4.21 / 4.02    21.90 / 21.81
+  2^18  2^13      147456  L2 / L2       7.08 / 7.72    22.70 / 22.37
+  2^20  2^15      589824  L2 / L2      13.86 / 14.38   25.67 / 25.81
+  2^22  2^17     2359296  L2 / L2      17.14 / 17.48   26.41 / 26.16
+  2^24  2^19     9437184  L2 / DRAM    17.97 / 18.24   27.72 / 27.48
+  2^26  2^21    37748736  DRAM / DRAM  23.66 / 23.15   36.30 / 36.25
+  2^28  2^23   150994944  DRAM / DRAM  37.16 / 38.49   54.83 / 54.31
+BitSet test
+  2^14  2^17       16384  L1 / L1       0.72 / 0.74     1.01 / 1.03
+  2^16  2^19       65536  L1 / L1       0.94 / 0.85     1.01 / 1.03
+  2^18  2^21      262144  L2 / L2       0.73 / 0.74     1.02 / 1.02
+  2^20  2^23     1048576  L2 / L2       0.74 / 0.75     1.03 / 1.03
+  2^22  2^25     4194304  L2 / L2       0.75 / 0.86     1.04 / 1.04
+  (no row at 2^24, 2^26, 2^28: ctor-cap)
+RankSelect rank1
+  2^14  2^16        8464  L1 / L1       9.39 / 9.38    19.68 / 19.55
+  2^16  2^18       33808  L1 / L1       9.29 / 9.36    19.43 / 19.65
+  2^18  2^20      135184  L2 / L2       9.37 / 9.38    19.71 / 19.51
+  2^20  2^22      540688  L2 / L2       9.33 / 9.35    19.54 / 19.83
+  2^22  2^24     2162704  L2 / L2       9.41 / 9.40    19.47 / 19.60
+  (no row at 2^24, 2^26, 2^28: ctor-cap)
+
+Reading it (down a column, not across lanes): the SparseSet and UnionFind sequential lanes do not
+step with size (1.09 to 1.34 and 1.55 to 1.71); their random lanes rise from tier group to tier
+group, 13.3x to 13.6x and about 7x from the smallest row to the largest. CuckooMap's random lane
+already reads 21.81 to 22.44 against 4.02 to 4.21 sequential with both lanes inside L1, so that
+gap is not a memory tier (the random key costs more to generate; the slot scan branches on the
+key; the sequential key order repeats every n ops; this run does not separate them); its
+sequential lane rises too (the hash scatters keys, so it is not sequential in memory; this run
+does not isolate the cause). BitSet and RankSelect never leave L2 on this host under either class
+label (the constructor cap comes first), so this run says nothing about them past L2. The two
+curves differ by up to about 19% (1.13 against 1.34, sequential) and about 12% (1.60 against 1.80,
+random) on one row: a relative difference of that size between two rows is not a tier reading.
+Run record: 2026-12-08T00:17Z; Apple M4 Pro (performance class L1d 128 KiB, L2 16 MiB per 4 cores;
+efficiency class L1d 64 KiB, L2 4 MiB; no L3), 12 cores; Node v26.8.2; lite-o1 1.13.0;
+benchmark/CacheTier.mjs sha256 prefix c5f14d96; 2 curves in one lock hold; 1-minute load 2.00
+before curve 1, 1.93 after it, 1.85 after curve 2, idle baseline 1.34. The maintainer's host lock
+(quiet-lock.mjs) judged the host QUIET at the start; taken without its --strict mode (an earlier
+strict attempt was refused as NOISY and produced no numbers). Curve 1's own start check listed one
+other node process at 16.7% CPU; curve 2's listed none.
 
 ## Witness gate (locked)
 
