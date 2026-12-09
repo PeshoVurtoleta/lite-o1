@@ -336,7 +336,7 @@ async function loadMutant(name) {
 // ---------------------------------------------------------------- tests
 const LIVE_TITLES = {
     H1: 'H1 no key planted at epoch e reads back, deletes or updates 65535 public clears later (e = 1, 2, 3, 0x8000, 0xfffe, 0xffff)',
-    H2: 'H2 the wrap refill reaches every slot of a 262144-slot column (stale stamps on both sides of slot 2^16)',
+    H2: 'H2 the wrap refill reaches every stamped slot of a 262144-slot column (200000 stale stamps on both sides of slot 2^16; the unstamped slots, the last one among them, are not pinned)',
     H3fe: 'H3 a pending forEach across the wrapping clear at 0xffff (both tables) and across a full cycle of 65535 clears',
     H3it: 'H3 a pending iterator across the wrapping clear at 0xffff (both tables) and across a full cycle of 65535 clears',
 };
@@ -374,6 +374,7 @@ for (const name of Object.keys(MUTANTS)) {
                 assert.ok(r.cov.length >= 1, name + ' x ' + id + ': the coverage list must fail on a build whose epoch never wraps');
             } else if (M.fails.includes(id)) {
                 assert.ok(r.pub.length >= 1, name + ' survived ' + id + ' (0 public failures)');
+                assert.ok(!r.pub.some((s) => s.includes(': threw ')), name + ' x ' + id + ': killed by a throw, not by a wrong read: ' + r.pub.join(' | '));
                 console.log('[CuckooMapStampU16Qa] ' + name + ' x ' + id + ': ' + r.pub.length + ' public failure(s); first: ' + r.pub[0]);
             }
         }
