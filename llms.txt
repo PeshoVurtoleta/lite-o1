@@ -909,7 +909,7 @@ when you want to keep only the last N and never block.
   chain + re-seed cannot place, throws [lite-o1] (the load-ceiling reject is a byte-identical
   no-op). No silent growth.
 - Sentinel discipline: 0 is a LEGAL key and any finite number a legal value. Emptiness is
-  signalled ONLY by a per-slot stamp (the Uint32Array stamp column) compared with the map's
+  signalled ONLY by a per-slot stamp (the Uint16Array stamp column) compared with the map's
   live epoch, NEVER by a 0 key / value ("null is not zero"). Deletion writes the dead stamp
   0 -- cuckoo needs no tombstones.
 - Hash: an inline murmur-style int32 finalizer over the 53-bit key (low 32 bits + high 21
@@ -929,10 +929,11 @@ Hot surface:
 - has(k) -> boolean     WORST-CASE O(1). A bad / absent key -> false, never throws.
 - delete(k) -> boolean  WORST-CASE O(1): writes the dead stamp 0, decrements size. true iff
                         present; never throws.
-- clear() -> void       O(1): bumps the live epoch, resets size; no slot is written. The key / value
+- clear() -> void       bumps the live epoch, resets size; no slot is written. The key / value
                         columns are left as stale, unreachable numbers. The epoch stays in
-                        [1, 2^30 - 1]; the clear that would pass it refills the stamp column with 0
-                        in place (0 B) and restarts at 1: one O(capacity) clear per 2^30 - 1 clears.
+                        [1, 65535]; the clear that would pass it refills the stamp column with 0
+                        in place (0 B) and restarts at 1. clear() is an O(1) epoch bump; one
+                        O(capacity) stamp refill per 65535 clears, reachable through the public API.
                         DETERMINISTIC: npm test + torture lanes 'CuckooMap clear' / '... clear wrap'.
 - size / capacity (usable) / seed (uint32) / load (size/capacity) -- getters.
 - forEach(fn) -> void   O(capacity) alloc-free scan in DENSE SLOT order; fn is (key, value, map).
@@ -1505,8 +1506,8 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
   absent / false on the queries get / has / delete (never throw). 0 is a LEGAL key + any finite
   number a legal value -- emptiness is a per-slot stamp compared with the live epoch, never a 0 sentinel; no
   tombstones (a lookup visits only the two home buckets). Space O(capacity) over a sparse /
-  large integer key domain (vs SparseSet's O(universe) over a dense one). clear() is O(1)
-  (an epoch bump; one O(capacity) refill per 2^30 - 1 clears). forEach / [Symbol.iterator] scan in dense slot order (iterator allocates).
+  large integer key domain (vs SparseSet's O(universe) over a dense one). clear() is an O(1)
+  epoch bump (one O(capacity) stamp refill per 65535 clears). forEach / [Symbol.iterator] scan in dense slot order (iterator allocates).
 - SparseTable valid source: a real Array of numbers or a numeric TypedArray, length in [1, 2^26];
   every element typeof 'number' and not NaN (+/-Infinity accepted). STATIC build-once / immutable:
   the source is COPIED into an internal Float64Array (a post-build mutation of the caller's array
@@ -1570,7 +1571,7 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 
 ## Scripts
 
-- npm test           -- 1083 node:test cases (contract + boundary + differential fuzz).
+- npm test           -- 1108 node:test cases (contract + boundary + differential fuzz).
 - npm run test:types -- tsc --noEmit against O1.d.ts.
 - npm run torture    -- lite-leak + lite-gc-profiler: 0 B/op, 0 major GC, leak-free, plus a
                         scavenge-count lane (max of two windows <= 2 minor GCs; 43 lanes; WindowFoldMinFracPre

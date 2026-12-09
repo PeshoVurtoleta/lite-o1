@@ -75,7 +75,7 @@ domain the substrate CAN serve.
   boundary is forced to a tagged SMI (`| 0`) so the hot lookup allocates ZERO bytes (a boxed
   `HeapNumber` from a `uint32 >= 2^31` return would otherwise scale scavenges with n -- caught
   by the perf gate). Decorrelation is proven in practice by the differential fuzz not diverging.
-- **The stamp column `_stamp` (a `Uint32Array`) against the live `_epoch` is the ONLY
+- **The stamp column `_stamp` (a `Uint16Array`) against the live `_epoch` is the ONLY
   emptiness signal.** `0` is a LEGAL key and any finite number a legal value, so emptiness can
   NEVER be a 0 key / value ("null is not zero"). A slot is live iff `_stamp[idx] === _epoch`,
   and every slot read compares the stamp first. Deletion writes the dead stamp 0 (never a live
@@ -127,39 +127,40 @@ the worst single op, not hiding it behind the flat average.
 
 ## Addendum 2026-12-08 -- stamped O(1) clear (B1, commit 81be17b, unreleased)
 
-`CuckooMap.clear()` is O(1). The public API is unchanged (get / set / has / delete / forEach,
-iteration order, seeds, re-seed behaviour and errors). Maintainer rulings: Q-EPOCH and Q-CONST,
-2026-12-08.
+(Amended 2026-12-09, see the next addendum: the build facts below are corrected in place to the
+current code.) `CuckooMap.clear()` is an epoch bump. The public API is unchanged (get / set /
+has / delete / forEach, iteration order, seeds, re-seed behaviour and errors). Maintainer
+rulings: Q-EPOCH and Q-CONST, 2026-12-08.
 
 - **Storage (DETERMINISTIC).** The `Uint8Array` occupancy column `_occ` is gone. Emptiness is a
-  `Uint32Array` stamp column `_stamp` (4 bytes per slot) compared with the private field
+  `Uint16Array` stamp column `_stamp` (2 bytes per slot) compared with the private field
   `_epoch` (starts at 1): a slot is live iff `_stamp[i] === _epoch`. An insert writes the
   epoch; `delete` writes the dead stamp 0 (no tombstone). Emptiness is still never a 0 key or
-  value. The two `Float64Array` columns are unchanged. Bytes per slot 17 -> 20 (1 + 8 + 8 ->
-  4 + 8 + 8); `test/CacheTier.test.js` pins the size model.
+  value. The two `Float64Array` columns are unchanged. Bytes per slot 17 -> 18 (1 + 8 + 8 ->
+  2 + 8 + 8); `test/CacheTier.test.js` pins the size model.
 - **clear() (DETERMINISTIC).** It bumps the epoch and resets the size; no slot is written and
   the key / value columns stay as they are (unreachable: every read compares the stamp first;
-  numbers only, no references). The epoch stays in [1, 2^30 - 1] (`CUCKOO_EPOCH_MAX`): the
-  clear that would pass the bound refills the stamp column with 0 and restarts at 1, one
-  O(capacity) clear per 2^30 - 1 clears. Gated in `npm test` by `test/CuckooMapStamp.test.js`
-  (a non-wrap clear leaves the stamp, key and value columns element-equal and moves the epoch
-  by exactly 1; the forced wrap leaves no stale entry), `test/CuckooMapStampParity.test.js`
-  (48 traces x 4000 steps = 192,000 ops against the pre-change class copied verbatim) and
-  `test/CuckooMapStampQa.test.js`, and in `npm run torture` by the lanes 'CuckooMap clear' and
-  'CuckooMap clear wrap' (0 B/op, exact hit pins). Both branches allocate 0 bytes (the wrap
-  refill is an in-place fill). The re-seed is unchanged: still the only allocating `set` path (two
-  `Float64Array(cnt)` snapshots), still O(capacity), still the max-single-op line; it keeps its
-  two fills and spends no epochs.
-- **Why 2^30 - 1, and compare-then-increment (EXPECTED, not measured in this cycle).** The
-  bound is chosen so that `_epoch` and every stamp stay small integers (Smis) on 64-bit Node
-  and on pointer-compressed engines (31-bit Smis). The reason is expected V8 behaviour (field
-  representation tracking: a field that leaves the Smi range changes representation once), not
-  a measurement. `clear()` compares first and increments after (`if (this._epoch ===
-  CUCKOO_EPOCH_MAX) { refill; this._epoch = 1; } else this._epoch++;`), so the field never
-  holds 2^30. This differs from the form proposed in ROADMAP (a wrap at 2^32) and from lite-lru
-  ADR 0029 (an `Int32Array` `_gen`, epoch in [1, 2^31 - 1], `++_epoch` then a compare against
-  `INT_MAX`; the increment-then-compare order stores the out-of-range value for one statement
-  before the reset).
+  numbers only, no references). The epoch stays in [1, 65535] (`CUCKOO_EPOCH_MAX`): the
+  clear that would pass the bound refills the stamp column with 0 and restarts at 1. clear() is
+  an O(1) epoch bump; one O(capacity) stamp refill per 65535 clears, reachable through the
+  public API. Gated in `npm test` by `test/CuckooMapStamp.test.js` (a non-wrap clear leaves the
+  stamp, key and value columns element-equal and moves the epoch by exactly 1; the forced wrap
+  leaves no stale entry), `test/CuckooMapStampParity.test.js` (48 traces x 4000 steps = 192,000
+  ops against the pre-change class copied verbatim), `test/CuckooMapStampQa.test.js` and
+  `test/CuckooMapStampU16Qa.test.js`, and in `npm run torture` by the lanes 'CuckooMap clear'
+  and 'CuckooMap clear wrap' (0 B/op, exact hit pins). Both branches allocate 0 bytes (the wrap
+  refill is an in-place fill). The re-seed is unchanged: still the only allocating `set` path
+  (two `Float64Array(cnt)` snapshots), still O(capacity), still the max-single-op line; it keeps
+  its two fills and spends no epochs.
+- **Why 65535, and compare-then-increment (EXPECTED, not measured in this cycle).** Values up
+  to 65535 are small integers (Smis) on 64-bit Node and on pointer-compressed engines (31-bit
+  Smis), so `_epoch` and every stamp stay Smis. The reason is expected V8 behaviour (field
+  representation tracking), not a measurement. `clear()` compares first and increments after
+  (`if (this._epoch === CUCKOO_EPOCH_MAX) { refill; this._epoch = 1; } else this._epoch++;`), so
+  the field never holds 65536. This differs from the form proposed in ROADMAP (a wrap at 2^32)
+  and from lite-lru ADR 0029 (an `Int32Array` `_gen`, epoch in [1, 2^31 - 1], `++_epoch` then a
+  compare against `INT_MAX`; the increment-then-compare order stores the out-of-range value for
+  one statement before the reset).
 - **Q-CONST (REPORTED; one run per configuration; the cost was not measured).** The first
   `clear()` of a process generalizes the `_epoch` field from const to mutable. In the evidence
   run, `shape-diff` read DIFF on `clear` under the no-inlining flags (`_epoch:
@@ -192,3 +193,64 @@ iteration order, seeds, re-seed behaviour and errors). Maintainer rulings: Q-EPO
   measured. It is a STATISTICAL claim and waits for the hosted A/B gate
   (`@zakkster/lite-ab-gate`, not adopted yet). "O(1)" for `clear()` is an operation-count
   claim.
+
+## Addendum 2026-12-09 -- stamp column narrowed to Uint16Array (B1-U16, commit 38e26e4, unreleased)
+
+Rulings: Q-FIX (maintainer, 2026-12-08) revisits Q-EPOCH; Q-WRAP (maintainer, 2026-12-09). The
+public API is unchanged.
+
+- **What changed (DETERMINISTIC).** The private stamp column `_stamp` is a `Uint16Array` (2 bytes
+  per slot). `CUCKOO_EPOCH_MAX = 0xffff`: the live epoch stays in [1, 65535]. `clear()` is
+  unchanged in text: `if (this._epoch === CUCKOO_EPOCH_MAX) { this._stamp.fill(0); this._epoch =
+  1; } else this._epoch++; this._size = 0;` (compare, then increment). Bytes per slot are 18
+  (2 + 8 + 8); the released 1.13.1 has 17 (1 + 8 + 8, a `Uint8Array` occupancy column). History
+  the in-place edits above removed: at commits 81be17b..e626ad6 the column was a `Uint32Array`
+  with the epoch in [1, 2^30 - 1] and 20 bytes per slot (4 + 8 + 8); that form was never
+  released. The bound and the column width are coupled: 65535 is the largest value a `Uint16`
+  stamp holds, so never raise one alone. The refill is now reachable through the public API (the
+  65535th `clear()` of an instance since construction or since the last wrap). No budget limit
+  moved (the nine CuckooMap bytecode lengths are equal before and after).
+- **Why narrowed (the reason for the ruling, not a measured claim).** The ruling's reason, from
+  PRELIMINARY research (not gated; no number is recorded here): with the 4-byte stamp column,
+  lookups on large maps read slower and the release witness had too little margin; the 2-byte
+  column is expected to restore that margin. No speed claim is made: the lookup-cost A/B is a
+  STATISTICAL claim and waits for the hosted A/B gate (`@zakkster/lite-ab-gate`, not adopted
+  yet).
+- **clear() cost (DETERMINISTIC, operation count).** clear() is an O(1) epoch bump; one
+  O(capacity) stamp refill per 65535 clears, reachable through the public API. The amortized
+  refill work is slots / 65535 stamp writes per clear, which is linear in capacity, so `clear()`
+  is not called amortized O(1) and never worst-case O(1). Both branches allocate 0 bytes.
+- **Gates (DETERMINISTIC).** `npm test`: `test/CuckooMapStamp.test.js` (the forced and the
+  public-surface wrap, private stamp state, re-entrant clear, with must-fail mutants),
+  `test/CuckooMapStampParity.test.js` (differential parity against the frozen pre-B1 class, plus
+  a public-wrap trace with no `_epoch` write), `test/CuckooMapStampQa.test.js` (the boundary
+  suite) and `test/CuckooMapStampU16Qa.test.js` (a full 65535-clear cycle, a refill on a column
+  longer than 2^16 slots, a walk pending across the wrap). `npm run torture`: the lane
+  'CuckooMap clear' now crosses the wrap (900000 public clears; 12 refills fall inside the
+  measured windows) and 'CuckooMap clear wrap'; both 0 B/op with exact hit pins.
+- **Q-WRAP (REPORTED; one run per configuration; the cost was not measured).** In the evidence
+  run, `clear()` on this build took one eager deoptimization and one recompile at its FIRST wrap
+  (the 65535th clear of the probe's map). The wrap records come from a supplementary probe: the
+  routine driver with 140000 instead of 30000 `clear()` calls on the small map (2 wraps on the
+  after build, 0 on the before build). Under the no-inlining flags the trace reads
+  `clear@TURBOFAN_JS deopt-eager (Insufficient type feedback for generic named access)`,
+  bytecode offset 9, 0 before and 1 after, in 3 of 3 after-runs, and `clear` is then compiled
+  again; the second wrap adds no deopt. Under default flags the same reason and offset appear on
+  the driver's own Maglev OSR unit (`clear` is inlined there), 3 of 3 after-runs and 0 of 3
+  before-runs, not attributed to a target, so the tool's verdict there reads SAME. With the
+  routine driver (0 wraps on both sides) neither record appears; the refill branch text is
+  byte-identical in the before build, which cannot reach it in the probe (bound 2^30 - 1).
+  `alloc-per-op` read SAME on all 8 lanes including the two wrap lanes (both peak 0.0000 B/op on
+  the after build; on the clear-wrap lane the before build takes a plain bump, so that pair is
+  not like-for-like); `deopt-diff` read SAME on the six hot methods with the routine driver;
+  `code-size-diff` read DIFF (TurboFan code of the six hot methods 12 to 96 bytes smaller, no
+  function grew in any tier -- a size difference says the machine code changed, not that it is
+  faster). The ruling: accepted, disclosed here, no engine change; the same record class as
+  Q-CONST. Run record (maintainer's working notes
+  `.handoff/evidence/B1-U16/routine/SUMMARY.md`): 2026-12-08T23:52:27Z - 23:53:35Z, one
+  quiet-lock hold; node v26.8.2, V8 14.6.202.34-node.28, darwin-arm64, pointer compression off;
+  `@zakkster/lite-utils` 1.4.3; host load1 1.68 at lock entry (baseline 1.34, 12 cores), load
+  averages 1.47 1.93 2.21 at the end; one other node process at 18.0% CPU just before the
+  preflight step (not identified), none before any tool run; before build e626ad6 / 4ddffd20,
+  after build = the `O1.js` later committed as 38e26e4 / c461f320; one tool run per
+  configuration, each of 3 driver runs per side.

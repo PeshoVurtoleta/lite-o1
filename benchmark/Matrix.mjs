@@ -497,7 +497,7 @@ export const CLEAR_WITNESS = ['SparseSet', 'RingDeque', 'RandomSet', 'RingLog'];
  * The seventeen members EXCLUDED from CLEAR_WITNESS, each with a short honest reason.
  * SparseTable is static (no mutators at all); UnionFind's reset surface is reset()
  * (an O(n) bulk primitive, not an O(1) clear()); CuckooMap's clear() is an O(1) epoch
- * bump over a stamp column with one O(capacity) refill per 2^30 - 1 clears -- not a
+ * bump over a stamp column with one O(capacity) refill per 65535 clears -- not a
  * pure counter reset on every call; the rest expose an O(1) clear() but couple it to
  * specialized state (a frozen kind, a cursor, a pool, a clock) -- transitively covered
  * by the four canonical witnesses, so a redundant elevation would dilute the witness,
@@ -511,7 +511,7 @@ export const CLEAR_WITNESS_EXCLUDED = Object.freeze({
     BucketQueue: 'clear() resets the monotone cursor; specialized priority queue',
     TimerWheel: 'clear() also resets the clock (now); specialized scheduler',
     HierarchicalTimerWheel: 'clear() also resets the clock (now) + cascade levels',
-    CuckooMap: 'clear() is an O(1) epoch bump with one O(capacity) refill per 2^30 - 1 clears, not a pure counter reset on every call',
+    CuckooMap: 'clear() is an O(1) epoch bump with one O(capacity) refill per 65535 clears, not a pure counter reset on every call',
     SparseTable: 'static/no-mutators -- build-once, no clear() surface at all',
     BitSet: 'clear() is an O(words) data + summary zero-fill, not a pure O(1) counter reset',
     AliasTable: 'static/immutable -- clear() resets the PRNG seed, not a container empty/reuse cycle',

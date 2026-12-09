@@ -197,12 +197,12 @@ Existing options: a native `Set` (arbitrary keys, but a hash table that decays a
   - **`clear()`** -- empty in O(1): resets head + count, zeroes no store.
   - **`forEach(fn)` / `[Symbol.iterator]`** -- iterate live entries oldest -> newest (`forEach` alloc-free, fn is `(value, index, log)`; the iterator allocates per protocol).
   - **`size` / `capacity` / `isFull`** -- getters (`capacity` reports the rounded power of two; `isFull` is `size === capacity`). There is deliberately NO popOldest / drain -- a RingLog is a window you READ, not a queue you consume (reach for RingDeque to drain / fail closed).
-- **`CuckooMap(capacity, seed?)`** -- a zero-GC bounded-probe exact map from GENERAL INTEGER keys (`|k| <= 2^53`, `Number.isSafeInteger`) to numbers, over a bucketized cuckoo table (2 tables x 4 slots) plus a `Uint32Array` stamp column (a per-slot stamp compared with the map's live epoch) + two `Float64Array` columns. Capacity rounds up so the request fits under a 0.90 load ceiling. The hot surface is four ops plus four getters:
+- **`CuckooMap(capacity, seed?)`** -- a zero-GC bounded-probe exact map from GENERAL INTEGER keys (`|k| <= 2^53`, `Number.isSafeInteger`) to numbers, over a bucketized cuckoo table (2 tables x 4 slots) plus a `Uint16Array` stamp column (a per-slot stamp compared with the map's live epoch) + two `Float64Array` columns. Capacity rounds up so the request fits under a 0.90 load ceiling. The hot surface is four ops plus four getters:
   - **`set(k, v)`** -- insert or update. AMORTIZED O(1). Returns `this`. An update of a present key overwrites the value (no eviction). Throws a `[lite-o1]` error (a byte-identical no-op) on a bad key (not a safe integer) or value (not a number / NaN), and fail-closed at the 0.90 ceiling or when an eviction chain + one in-place O(capacity) re-seed cannot place a new key.
   - **`get(k)`** -- the value bound to `k`, or `undefined` if absent / not a safe integer. WORST-CASE O(1) -- at most 8 slot reads. Never throws.
   - **`has(k)`** -- membership. WORST-CASE O(1). A bad key is absent -- never a throw.
   - **`delete(k)`** -- remove `k` (writes the dead stamp 0 into its slot). WORST-CASE O(1). Returns `true` iff present. Never throws.
-  - **`clear()`** -- empty in O(1): bumps the map's live epoch and resets `size`, so no slot is written and the key / value columns stay as stale, unreachable numbers. The epoch stays in `[1, 2^30 - 1]`; the one clear that would pass that bound refills the stamp column with 0 in place (0 B) and restarts at 1 -- one O(capacity) clear per 2^30 - 1 clears. DETERMINISTIC: `npm test` (test/CuckooMapStamp.test.js) and the torture lanes `CuckooMap clear` / `CuckooMap clear wrap`.
+  - **`clear()`** -- empty without writing a slot: bumps the map's live epoch and resets `size`, so the key / value columns stay as stale, unreachable numbers. The epoch stays in `[1, 65535]`; the clear that would pass that bound refills the stamp column with 0 in place (0 B) and restarts at 1. clear() is an O(1) epoch bump; one O(capacity) stamp refill per 65535 clears, reachable through the public API. DETERMINISTIC: `npm test` (test/CuckooMapStamp.test.js) and the torture lanes `CuckooMap clear` / `CuckooMap clear wrap`.
   - **`forEach(fn)` / `[Symbol.iterator]`** -- iterate live entries in dense slot order (`forEach` alloc-free, fn is `(key, value, map)`; the iterator allocates a `[key, value]` tuple per step by protocol).
   - **`size` / `capacity` / `seed` / `load`** -- getters (`capacity` is the usable capacity; `seed` is the current uint32 hash seed; `load` is `size / capacity`). `0` is a legal key and any finite number a legal value -- emptiness is a per-slot stamp compared with the live epoch, never a 0 sentinel.
 - **`SparseTable(source, kind)`** -- a zero-GC WORST-CASE O(1)-QUERY STATIC range-minimum / range-maximum table (StaticRMQ) over two immutable `Float64Array` columns (a source copy + a flat `n*(K+1)` table, `K = floor(log2 n)`). `kind` (`'min'` | `'max'`) is frozen at construction; the source (a real Array of numbers or any numeric TypedArray) is COPIED at build, so a later mutation of the caller's array cannot invalidate a query. The suite's FIRST static build-once / immutable member. The hot surface is two ops plus two getters (NO mutators, NO clear -- immutable):
@@ -1404,7 +1404,7 @@ for (const [k, v] of m) console.log(k, v);  // dense slot order (iterator alloca
 
 **Why not just SparseSet or a native `Map`?** SparseSet is an O(universe)-space DENSE integer SET over a bounded `[0, universe)` -- membership only, and it wastes 4 bytes per possible key whether used or not. CuckooMap is an O(capacity)-space exact MAP over SPARSE / large integer keys, and it stores a value per key. A native `Map` accepts any key but is a hash table with an average-case-only lookup, per-entry object churn, and GC pauses -- CuckooMap trades arbitrary keys for a HARD `<= 8`-read lookup with zero per-op allocation and zero GC. For APPROXIMATE membership (false positives OK, no values), reach for `@zakkster/lite-filter` instead.
 
-`set` **typeof-guards BOTH the key and the value FIRST**, so a Symbol / BigInt / object never reaches arithmetic or coercion (a numeric `valueOf` is never called); a rejected mutation is a byte-identical no-op. Fixed capacity, fail closed: a NEW key past the 0.90 load ceiling -- or one the eviction chain + re-seed cannot place -- throws `[lite-o1]` (the load-ceiling reject is byte-identical). `get` / `has` / `delete` never throw (a bad / absent key reads as `undefined` / `false`). `0` is a legal key and any finite number a legal value: emptiness is signalled ONLY by a per-slot stamp (the `Uint32Array` stamp column) compared with the map's live epoch, never by a 0 sentinel ("null is not zero").
+`set` **typeof-guards BOTH the key and the value FIRST**, so a Symbol / BigInt / object never reaches arithmetic or coercion (a numeric `valueOf` is never called); a rejected mutation is a byte-identical no-op. Fixed capacity, fail closed: a NEW key past the 0.90 load ceiling -- or one the eviction chain + re-seed cannot place -- throws `[lite-o1]` (the load-ceiling reject is byte-identical). `get` / `has` / `delete` never throw (a bad / absent key reads as `undefined` / `false`). `0` is a legal key and any finite number a legal value: emptiness is signalled ONLY by a per-slot stamp (the `Uint16Array` stamp column) compared with the map's live epoch, never by a 0 sentinel ("null is not zero").
 
 ### CuckooMap API reference
 
@@ -1415,7 +1415,7 @@ set(k: number, v: number): this            // amortized O(1); update-in-place on
 get(k: number): number | undefined         // worst-case O(1), <= 8 slot reads; absent / bad key -> undefined; never throws
 has(k: number): boolean                     // worst-case O(1); absent / bad key -> false; never throws
 delete(k: number): boolean                  // worst-case O(1); true iff present; never throws
-clear(): void                               // O(1): bumps the epoch; one O(capacity) clear per 2^30 - 1 clears
+clear(): void                               // O(1) epoch bump; one O(capacity) stamp refill per 65535 clears
 forEach(fn: (key: number, value: number, map: CuckooMap) => void): void  // dense slot order, alloc-free
 [Symbol.iterator](): IterableIterator<[number, number]>  // dense slot order; allocates per protocol
 get size: number       // live entry count
@@ -1842,7 +1842,7 @@ The id / delay / ticks guards are the same branchless typeof-first checks, with 
 
 The value guard is the same branchless typeof-first check as RingDeque (`typeof v !== 'number' || v !== v`), with the `_bad` throw builder (using `String(v)`) on the cold path -- so a Symbol / BigInt value fails closed rather than crashing raw, and a bad push (even into a FULL log) is a byte-identical no-op (the throw precedes the overwrite). A full push is a SINGLE overwrite (never a run), so push is WORST-CASE O(1) -- there is no amortized spike and no max-single-op line. The torture and perf gates prove RingLog at **0 B/op** across fill-churn / steady-overwrite-churn / get-scan / forEach-drain scenarios, with a 0-delta on the `Float64Array` backing (fixed capacity -- no resize) and the leak tracker back at `size() = 0`. `forEach` is the alloc-free O(size) scan; `[Symbol.iterator]` is the one op that allocates, by generator protocol.
 
-**CuckooMap** allocates its stamp column (`Uint32Array`) + two `Float64Array` columns (key + value) once, at construction:
+**CuckooMap** allocates its stamp column (`Uint16Array`) + two `Float64Array` columns (key + value) once, at construction:
 
 | Operation                        | Steady-state allocations |
 | -------------------------------- | ------------------------ |
@@ -1850,7 +1850,7 @@ The value guard is the same branchless typeof-first check as RingDeque (`typeof 
 | `set(k, v)` (update / empty slot / short eviction) | **0** (amortized; typed-slot pointer moves) |
 | `set(k, v)` (in-place re-seed on a MaxLoop dead end) | O(capacity) snapshot arrays (the ONE `set`-path allocator; rare at the 0.90 ceiling) |
 | `delete(k)`                      | **0** (writes the dead stamp 0; no tombstone) |
-| `clear()`                        | **0** (O(1): an epoch bump; the one-in-2^30 - 1 refill is an in-place fill) |
+| `clear()`                        | **0** (O(1): an epoch bump; one O(capacity) stamp refill per 65535 clears, an in-place fill) |
 | `forEach(fn)`                    | **0** (O(capacity) dense-slot scan) |
 | `[Symbol.iterator]()`            | a `[key, value]` tuple + `{value,done}` per step (protocol) |
 | `new CuckooMap(...)`             | once, at construction (stamp column + both columns) |
@@ -2001,7 +2001,7 @@ WindowFoldUint32 is the BITWISE / MASKING window engine -- the sibling `WindowFo
 
 ## Testing
 
-**1083 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
+**1108 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
 
 ```bash
 npm test           # node:test cases (contract + boundary + differential fuzz)

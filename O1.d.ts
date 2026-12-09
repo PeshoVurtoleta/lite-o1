@@ -671,7 +671,7 @@ export class CuckooMap {
     /** Remove k. Worst-case O(1). Returns true iff k was present. A bad / absent key returns false. Never throws. */
     delete(k: number): boolean;
 
-    /** Empty the map. O(1): bumps the live epoch, no slot is written; the columns stay as stale, unreachable numbers. One O(capacity) clear per 2^30 - 1 clears. */
+    /** Empty the map. O(1): bumps the live epoch, no slot is written; the columns stay as stale, unreachable numbers. One O(capacity) stamp refill per 65535 clears. */
     clear(): void;
 
     /** Iterate live entries in dense slot order, alloc-free. fn is (key, value, map). */
