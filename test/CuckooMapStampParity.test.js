@@ -1,8 +1,9 @@
 /**
  * @zakkster/lite-o1 -- CuckooMap stamped-clear parity vs the pre-B1 class (node:test).
  *
- * B1 replaced CuckooMap's occupancy byte array (_occ, 1 = live) with a Uint32 stamp column
+ * B1 replaced CuckooMap's occupancy byte array (_occ, 1 = live) with a stamp column
  * plus an epoch (_stamp / _epoch; live iff _stamp[i] === _epoch), so clear() is an epoch bump.
+ * Since B1-U16 the column is a Uint16Array and the epoch stays in [1, 65535].
  * Nothing observable may change. This suite pins that:
  *   1. RefCuckooMap = the FROZEN pre-B1 class (44c6e36 / O1.js sha256/8 464b2d47), copied
  *      VERBATIM (class + _cuFmix32 / _cuHash / CUCKOO_* constants; only `export` dropped and the
@@ -14,7 +15,7 @@
  *      `_stamp[i] === _epoch`; reference / frozen build: `_occ[i] === 1`). Walks mutate
  *      (set / delete / clear) inside the forEach callback and between iterator next() calls.
  *   2. The sha256 of everything observed and the exact counts equal the PINS cut on FROZEN.
- *   3. After-build only: each trace seams `_epoch = 0x3fffffff - 2` (only UPWARD, only while
+ *   3. After-build only: each trace seams `_epoch = 0xffff - 2` (only UPWARD, only while
  *      size === 0) at its first empty post-clear state, so >= 48 epoch wraps are crossed.
  *   4. Must-fail teeth: RM1 (clear keeps occupancy), RM2 (walk snapshots first), RM3 (_place
  *      probes table 1 first) each diverge from the live build >= 1 time.
@@ -46,15 +47,15 @@ if (typeof CuckooMap !== 'function') throw new Error('[CuckooMapStampParity] no 
 const PROBE = new CuckooMap(8);
 const HAS_STAMP = PROBE._stamp !== undefined;
 if (HAS_STAMP) {
-    if (!(PROBE._stamp instanceof Uint32Array) || PROBE._epoch !== 1) {
-        throw new Error('[CuckooMapStampParity] _stamp must be a Uint32Array and a fresh _epoch must be 1');
+    if (!(PROBE._stamp instanceof Uint16Array) || PROBE._stamp.BYTES_PER_ELEMENT !== 2 || PROBE._epoch !== 1) {
+        throw new Error('[CuckooMapStampParity] _stamp must be a Uint16Array and a fresh _epoch must be 1');
     }
 } else if (!(PROBE._occ instanceof Uint8Array)) {
     throw new Error('[CuckooMapStampParity] build has neither _stamp nor _occ');
 }
 if (!HAS_STAMP) console.log('[CuckooMapStampParity] build has no _stamp: liveness read via _occ; the epoch-seam / wrap part is SKIPPED');
 
-const EPOCH_MAX = 0x3fffffff; // 2^30 - 1, from the spec (L1)
+const EPOCH_MAX = 0xffff; // 2^16 - 1, from the spec (U1)
 const TRACES = 48;
 const STEPS = 4000;
 const CAPS = [1, 8, 14, 30, 64, 300, 1000];
@@ -788,7 +789,7 @@ test('coverage floors: seed changes >= 20, clears >= 500, in-walk clears >= 48, 
     assert.ok(S.sets > 0 && S.gets > 0 && S.hases > 0 && S.dels > 0, 'op coverage');
 });
 
-test('after-build only: >= 48 epoch wraps crossed via the seam, epoch stays in [1, 2^30 - 1]',
+test('after-build only: >= 48 epoch wraps crossed via the seam, epoch stays in [1, 65535]',
     { skip: HAS_STAMP ? false : 'build has no _stamp (frozen / pre-B1): seam part skipped' }, () => {
         const S = main();
         assert.ok(S.seams >= TRACES, 'seams ' + S.seams);
@@ -808,3 +809,65 @@ test('teeth RM3 (_place probes table 1 first): diverges >= 1', () => {
     const S = runTraces(RefRM3);
     assert.ok(S.mismatches >= 1, 'RM3 never diverged -- parity is blind to re-seed placement');
 });
+
+// ---- B1-U16: the PUBLIC wrap. Own function; it never feeds the PINS hash (H === null) and writes no _epoch.
+// Closed form (SPEC): a fresh map after N clears has _epoch === 1 + (N mod 65535) and crossed floor(N / 65535)
+// wraps. N = 131,170 = 2 x 65535 + 100 -> exactly 2 wraps (at clears 65535 and 131070), final epoch 101.
+// Each round: 4 sets, 1 get, 1 has, every 7th round a delete, then clear() on both sides. Every result is compared;
+// fullCompare every 4096 rounds and on each round whose live _epoch (read before the round) is EPOCH_MAX - 1,
+// EPOCH_MAX, 1 or 2. The wrap count reads _epoch only (before === EPOCH_MAX and after === 1).
+const PUBWRAP_ROUNDS = 131170;
+function runPublicWrap(Ref) {
+    const L = new CuckooMap(64, 7), R = new Ref(64, 7);
+    const total = R._keys.length;
+    const W = { a: new Uint8Array(total), b: new Uint8Array(total), x: new Float64Array(2 * total), y: new Float64Array(2 * total), z: new Float64Array(2 * total), w: new Float64Array(2 * total) };
+    const keyR = rng(0x70B1C002), valR = rng(0x70B1C003); // independent key / value streams
+    const out = { rounds: 0, clears: 0, wraps: 0, fulls: 0, mismatches: 0, first: '', epoch: 0 };
+    const miss = (m) => { out.mismatches++; if (out.first === '') out.first = m; };
+    for (let r = 0; r < PUBWRAP_ROUNDS; r++) {
+        out.rounds++;
+        const e0 = L._epoch;
+        const need = (r & 4095) === 4095 || e0 === EPOCH_MAX - 1 || e0 === EPOCH_MAX || e0 === 1 || e0 === 2;
+        for (let j = 0; j < 4; j++) {
+            const k = (keyR() * 120) | 0, v = (valR() * 1000) | 0;
+            const a = apply(L, 0, k, v), b = apply(R, 0, k, v);
+            if (a !== b) miss('round ' + r + ' set ' + k + ': ' + a + ' | ' + b);
+        }
+        const kg = (keyR() * 120) | 0, kh = (keyR() * 120) | 0;
+        const g1 = apply(L, 1, kg), g2 = apply(R, 1, kg), h1 = apply(L, 2, kh), h2 = apply(R, 2, kh);
+        if (g1 !== g2) miss('round ' + r + ' get ' + kg + ': ' + g1 + ' | ' + g2);
+        if (h1 !== h2) miss('round ' + r + ' has ' + kh + ': ' + h1 + ' | ' + h2);
+        if (r % 7 === 6) {
+            const kd = (keyR() * 120) | 0;
+            const d1 = apply(L, 3, kd), d2 = apply(R, 3, kd);
+            if (d1 !== d2) miss('round ' + r + ' delete ' + kd + ': ' + d1 + ' | ' + d2);
+        }
+        if (need) { out.fulls++; const m = fullCompare(L, R, W, null); if (m !== '') miss('round ' + r + ' pre-clear state: ' + m); }
+        const eb = L._epoch;
+        L.clear(); R.clear(); out.clears++;
+        if (eb === EPOCH_MAX && L._epoch === 1) out.wraps++;
+        if (!(L._epoch >= 1 && L._epoch <= EPOCH_MAX)) miss('round ' + r + ' epoch out of range: ' + L._epoch);
+        if (need || (r & 4095) === 4095) { out.fulls++; const m = fullCompare(L, R, W, null); if (m !== '') miss('round ' + r + ' post-clear state: ' + m); }
+        if (out.mismatches > 0) break;
+    }
+    out.epoch = L._epoch;
+    return out;
+}
+
+test('B1-U16 public wrap: 131,170 clears on one map, no _epoch write, parity vs RefCuckooMap, wraps === 2',
+    { skip: HAS_STAMP ? false : 'build has no _stamp (frozen / pre-B1): wrap part skipped' }, () => {
+        const t0 = Date.now();
+        const S = runPublicWrap(RefCuckooMap);
+        console.log('CUSTAMP public-wrap: rounds=' + S.rounds + ' clears=' + S.clears + ' wraps=' + S.wraps + ' fulls=' + S.fulls + ' ms=' + (Date.now() - t0));
+        assert.equal(S.mismatches, 0, S.first);
+        assert.equal(S.clears, 131170);
+        assert.equal(S.wraps, 2);
+        assert.equal(S.epoch, 1 + (131170 % 65535)); // 101, closed form
+        assert.ok(S.fulls >= 131170 / 4096, 'fullCompare floor ' + S.fulls);
+    });
+
+test('teeth RM1 on the public-wrap trace: diverges >= 1',
+    { skip: HAS_STAMP ? false : 'build has no _stamp: wrap part skipped' }, () => {
+        const S = runPublicWrap(RefRM1);
+        assert.ok(S.mismatches >= 1, 'RM1 never diverged on the public-wrap trace');
+    });

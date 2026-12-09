@@ -211,7 +211,7 @@ test('set past the 0.90 load ceiling throws [lite-o1] as a byte-identical no-op'
     // Fill exactly to capacity with distinct keys (updates never grow, so use fresh keys).
     while (placed < cap) { m.set(k, k); placed = m.size; k++; }
     assert.equal(m.size, cap);
-    const stampBefore = Uint32Array.from(m._stamp), epochBefore = m._epoch;
+    const stampBefore = m._stamp.slice(), epochBefore = m._epoch;
     const keysBefore = Float64Array.from(m._keys);
     const valsBefore = Float64Array.from(m._vals);
     // A NEW key now exceeds the ceiling -> throw, byte-identical no-op.

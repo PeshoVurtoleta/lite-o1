@@ -1279,7 +1279,7 @@ const ringLogForEachDrain = {
 };
 
 // ===========================================================================
-// CuckooMap scenarios -- one Uint32Array stamp column + two Float64Array columns
+// CuckooMap scenarios -- one Uint16Array stamp column + two Float64Array columns
 // (key + value), 2 tables x 4 slots. get / has / delete are WORST-CASE O(1) (<= 8 slot
 // reads); set is AMORTIZED O(1). The bucket probes + eviction chain are pure typed-slot
 // arithmetic over integer hashes -- no coercion, no heap double. All scenarios stay at a

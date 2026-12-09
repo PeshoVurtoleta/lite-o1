@@ -956,8 +956,16 @@ test('render: "the host reports one class" is printed only for a sysctl host', (
 
 // P7
 test('A5: touchedBytes pinned per member at n = 2^10 -- the bytes that pick the tier label', () => {
-    const want = { SparseSet: 8192, UnionFind: 4096, CuckooMap: 24576, BitSet: 128, RankSelect: 152 };
+    const want = { SparseSet: 8192, UnionFind: 4096, CuckooMap: 20480, BitSet: 128, RankSelect: 152 };
     for (const m of MEMBERS) assert.equal(CT.touchedBytes(m, CT.buildSubject(m, 1 << 10)), want[m], m);
+});
+
+// Parity pin (holds before and after the Uint16 stamp): 10 x 2n <= 2^t iff n <= 2^(t-5), same as 12 x 2n.
+test('A5: sizeFor CuckooMap picks n = 2^(t-5) on every LADDER_BYTES rung and on 2^30', () => {
+    for (const target of [...LADDER_BYTES, 2 ** 30]) {
+        const t = Math.log2(target);
+        assert.equal(CT.sizeFor('CuckooMap', target, 2 ** 31).n, 2 ** (t - 5), 'target 2^' + t);
+    }
 });
 
 test('A8: RankSelect has EVERY bit set; UnionFind is one component of depth <= 1', () => {

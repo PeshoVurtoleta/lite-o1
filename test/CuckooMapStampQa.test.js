@@ -11,14 +11,15 @@
  *   G1r   forced re-seed (9 full colliders) over stale stamps of two epochs        QR
  *   G1p   _place called over stale stamps (PRIVATE-CALL seam, see below)           QP0, QP1
  *   G1x   total re-seed failure with leftovers in BOTH tables (review r2 nits)     QX8, QX4
- *   G2    wrap bound with LIVE entries, public surface at 0x3ffffffe / 0x3fffffff  QW, QU
+ *   G2    wrap bound with LIVE entries, public surface at 0xfffe / 0xffff  QW, QU
  *   G3    capacity 1: set / update / delete / clear / ceiling reject / wrap        QW
  *   G4fe  two clears (the first WRAPS) + sets inside one forEach, mid-walk         QF
  *   G4it  the same through the iterator, between next() calls                      QI
  *   G5    same key: delete-clear-set, set-clear-set, set-delete-set, delete of an
  *         absent key after a clear; key stale in table 0, table 1, and BOTH        QS0, QS1, QD0, QD1
- *   G6    clear() on an EMPTY map x3; x3 from 0x3ffffffe (max, 1 + refill, 2)      QW
+ *   G6    clear() on an EMPTY map x3; x3 from 0xfffe (max, 1 + refill, 2)      QW
  *   G7    key / value boundary matrix across clears                                PARITY-ONLY
+ *   G8    capacity 1, the wrap by 65535 PUBLIC clears (no _epoch write)            QW, QU
  * PARITY-ONLY = public surface only; equals the pre-B1 build by design (passes on FROZEN).
  *
  * Mutants (anchors are in MUTANTS below; count !== 1 or a no-op substitution fails the test):
@@ -26,7 +27,7 @@
  *   QS0  set() table-0 scan by truthiness                 QS1  set() table-1 scan by truthiness
  *   QD0  delete() table-0 test by truthiness              QD1  delete() table-1 test by truthiness
  *   QP0  _place table-0 free test by truthiness           QP1  _place table-1 free test by truthiness
- *   QW   clear() wraps one clear early (>= MAX - 1)       QU   stamp column narrowed to Uint16Array
+ *   QW   clear() wraps one clear early (>= MAX - 1)       QU   stamp column narrowed to Uint8Array (below the epoch range)
  *   QF   forEach hoists the epoch (= M4 text)             QI   iterator hoists the epoch (= M5 text)
  *   QX8  restore fill clears table 0 only                 QX4  restore leaves _seed2 from the last try
  *
@@ -62,7 +63,7 @@ if (SRC_ENV !== undefined) {
 const LIVE = (await import(pathToFileURL(SRC).href)).CuckooMap;
 if (typeof LIVE !== 'function') throw new Error('[CuckooMapStampQa] no CuckooMap export in ' + SRC);
 
-const EPOCH_MAX = 0x3fffffff; // 2^30 - 1 (L1)
+const EPOCH_MAX = 0xffff; // 2^16 - 1 (U1)
 const hex = (n) => '0x' + Number(n).toString(16);
 
 // ---------------------------------------------------------------- helpers
@@ -101,7 +102,7 @@ function liveAbove(m, cursor) {
 }
 function checkEpoch(m, tag, F) {
     const e = m._epoch;
-    if (!Number.isInteger(e) || e < 1 || e > EPOCH_MAX) F.push(tag + ': _epoch ' + String(e) + ' outside [1, 0x3fffffff]');
+    if (!Number.isInteger(e) || e < 1 || e > EPOCH_MAX) F.push(tag + ': _epoch ' + String(e) + ' outside [1, 0xffff]');
 }
 // Full state check: size, slot scan, public reads, and the three walks against the slot scan.
 function checkState(m, oracle, absent, tag, F) {
@@ -349,14 +350,14 @@ function scenarioG2(Ctor) {
         m._epoch = EPOCH_MAX - 1; // seam: upward, size 0
         const A = new Map();
         for (let i = 0; i < 150; i++) { m.set(i * 3 + 1, i); A.set(i * 3 + 1, i); }
-        checkState(m, A, [0, 2, -1], tag + ' live at 0x3ffffffe', F);
-        if (countEq(m._stamp, EPOCH_MAX - 1) !== 150) F.push(tag + ': ' + countEq(m._stamp, EPOCH_MAX - 1) + ' slots hold stamp 0x3ffffffe, expected 150');
+        checkState(m, A, [0, 2, -1], tag + ' live at 0xfffe', F);
+        if (countEq(m._stamp, EPOCH_MAX - 1) !== 150) F.push(tag + ': ' + countEq(m._stamp, EPOCH_MAX - 1) + ' slots hold stamp 0xfffe, expected 150');
         const sS = snap(m._stamp), sK = snap(m._keys), sV = snap(m._vals);
         m.clear();
-        if (m._epoch !== EPOCH_MAX) F.push(tag + ': clear() from 0x3ffffffe landed on ' + hex(m._epoch) + ', expected 0x3fffffff');
-        if (!sameCol(sS, m._stamp)) F.push(tag + ': clear() to 0x3fffffff wrote _stamp (refill one clear early)');
+        if (m._epoch !== EPOCH_MAX) F.push(tag + ': clear() from 0xfffe landed on ' + hex(m._epoch) + ', expected 0xffff');
+        if (!sameCol(sS, m._stamp)) F.push(tag + ': clear() to 0xffff wrote _stamp (refill one clear early)');
         if (!sameCol(sK, m._keys) || !sameCol(sV, m._vals)) F.push(tag + ': clear() wrote _keys / _vals');
-        checkState(m, new Map(), [...A.keys()], tag + ' empty at 0x3fffffff', F);
+        checkState(m, new Map(), [...A.keys()], tag + ' empty at 0xffff', F);
         // ---- the whole public surface with the epoch AT the bound
         const Bm = new Map();
         const ints = [-1, 0, 1, 2 ** 30, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 1, 2 ** 32, 2 ** 53 - 1, -(2 ** 53 - 1), -(2 ** 31), -(2 ** 32)];
@@ -370,8 +371,8 @@ function scenarioG2(Ctor) {
         if (m._epoch !== EPOCH_MAX) F.push(tag + ': _epoch moved to ' + hex(m._epoch) + ' during set / delete at the bound');
         const absentB = [...A.keys()].filter((k) => !Bm.has(k));
         for (let i = 200; i < 220; i++) absentB.push(i * 3 + 1);
-        checkState(m, Bm, absentB, tag + ' live at 0x3fffffff', F);
-        if (countEq(m._stamp, EPOCH_MAX) !== Bm.size) F.push(tag + ': ' + countEq(m._stamp, EPOCH_MAX) + ' slots hold stamp 0x3fffffff, expected ' + Bm.size);
+        checkState(m, Bm, absentB, tag + ' live at 0xffff', F);
+        if (countEq(m._stamp, EPOCH_MAX) !== Bm.size) F.push(tag + ': ' + countEq(m._stamp, EPOCH_MAX) + ' slots hold stamp 0xffff, expected ' + Bm.size);
         // ---- the clear that would pass the bound
         m.clear();
         if (m._epoch !== 1) F.push(tag + ': _epoch ' + hex(m._epoch) + ' !== 1 after the wrap');
@@ -450,17 +451,17 @@ function scenarioG3(Ctor) {
         m._epoch = EPOCH_MAX - 1; // seam: upward, size 0
         const o3 = new Map();
         for (let k = 20; k < 27; k++) { m.set(k, k); o3.set(k, k); }
-        checkState(m, o3, [10, 99, 0], tag + ' full at 0x3ffffffe', F);
+        checkState(m, o3, [10, 99, 0], tag + ' full at 0xfffe', F);
         const sS2 = snap(m._stamp);
         m.clear();
-        if (m._epoch !== EPOCH_MAX) F.push(tag + ': clear() from 0x3ffffffe landed on ' + hex(m._epoch) + ', expected 0x3fffffff');
-        if (!sameCol(sS2, m._stamp)) F.push(tag + ': clear() to 0x3fffffff wrote _stamp');
+        if (m._epoch !== EPOCH_MAX) F.push(tag + ': clear() from 0xfffe landed on ' + hex(m._epoch) + ', expected 0xffff');
+        if (!sameCol(sS2, m._stamp)) F.push(tag + ': clear() to 0xffff wrote _stamp');
         const o4 = new Map();
         for (let k = 30; k < 37; k++) { m.set(k, k); o4.set(k, k); }
-        rejectAtCeiling(tag + ' reject at 0x3fffffff', 100);
+        rejectAtCeiling(tag + ' reject at 0xffff', 100);
         if (m.delete(33) !== true) F.push(tag + ': delete(33) returned false at the bound'); o4.delete(33);
         m.set(30, -1); o4.set(30, -1);
-        checkState(m, o4, [20, 21, 26, 33, 100], tag + ' live at 0x3fffffff', F);
+        checkState(m, o4, [20, 21, 26, 33, 100], tag + ' live at 0xffff', F);
         m.clear();
         if (m._epoch !== 1) F.push(tag + ': _epoch ' + hex(m._epoch) + ' !== 1 after the wrap');
         if (countEq(m._stamp, 0) !== 8) F.push(tag + ': ' + (8 - countEq(m._stamp, 0)) + ' of 8 stamps nonzero after the wrap');
@@ -482,9 +483,9 @@ function scenarioG4(Ctor, mode) {
         m.clear(); // stale stamp 1
         m._epoch = EPOCH_MAX - 1; // seam: upward, size 0
         for (let k = 0; k < 60; k++) m.set(600000 + k, 2);
-        m.clear(); // lands on the bound, no refill: stale stamps 1 and 0x3ffffffe remain
-        if (m._epoch !== EPOCH_MAX) F.push(tag + ': setup _epoch ' + hex(m._epoch) + ' !== 0x3fffffff');
-        if (countEq(m._stamp, EPOCH_MAX - 1) !== 60) F.push(tag + ': coverage, ' + countEq(m._stamp, EPOCH_MAX - 1) + ' stale 0x3ffffffe stamps, expected 60');
+        m.clear(); // lands on the bound, no refill: stale stamps 1 and 0xfffe remain
+        if (m._epoch !== EPOCH_MAX) F.push(tag + ': setup _epoch ' + hex(m._epoch) + ' !== 0xffff');
+        if (countEq(m._stamp, EPOCH_MAX - 1) !== 60) F.push(tag + ': coverage, ' + countEq(m._stamp, EPOCH_MAX - 1) + ' stale 0xfffe stamps, expected 60');
         for (let k = 0; k < 100; k++) m.set(k, k + 1000);
         const pre = scanLive(m);
         if (pre.length !== 100) { F.push(tag + ': setup has ' + pre.length + ' live slots, expected 100'); return; }
@@ -651,8 +652,8 @@ function scenarioG6(Ctor) {
         const sS = snap(m._stamp), sK = snap(m._keys), sV = snap(m._vals);
         if (countEq(sS, 1) !== 20) F.push(tag + ' bound: coverage, ' + countEq(sS, 1) + ' stale stamps of epoch 1, expected 20');
         m.clear();
-        if (m._epoch !== EPOCH_MAX) F.push(tag + ' bound: first empty clear left _epoch ' + hex(m._epoch) + ', expected 0x3fffffff');
-        if (!sameCol(sS, m._stamp)) F.push(tag + ' bound: the clear to 0x3fffffff wrote _stamp');
+        if (m._epoch !== EPOCH_MAX) F.push(tag + ' bound: first empty clear left _epoch ' + hex(m._epoch) + ', expected 0xffff');
+        if (!sameCol(sS, m._stamp)) F.push(tag + ' bound: the clear to 0xffff wrote _stamp');
         m.clear();
         if (m._epoch !== 1) F.push(tag + ' bound: second empty clear left _epoch ' + hex(m._epoch) + ', expected 1');
         if (countEq(m._stamp, 0) !== m._stamp.length) F.push(tag + ' bound: ' + (m._stamp.length - countEq(m._stamp, 0)) + ' stamps nonzero after the wrap (no refill)');
@@ -729,6 +730,36 @@ function scenarioG7(Ctor) {
     return F;
 }
 
+// ---------------------------------------------------------------- G8: capacity 1, the wrap driven by public clears only
+// No `_epoch` write. Spec: a fresh map starts at epoch 1, each clear bumps it, the clear that would pass 65535 refills and
+// restarts at 1 (so epoch === 1 + (N mod 65535) after N clears). 1 + 65534 clears = the bound; the 65535th clear wraps.
+function scenarioG8(Ctor) {
+    const F = [], tag = 'G8';
+    guard(() => {
+        const m = new Ctor(1); // 8 slots, capacity 7
+        const o1 = new Map(), keysA = [100, 101, 102, 103, 104, 105, 106], keysB = [200, 201, 202, 203, 204, 205, 206];
+        for (const k of keysA) { m.set(k, k + 0.5); o1.set(k, k + 0.5); }
+        checkState(m, o1, keysB, tag + ' 7 keys at epoch 1', F);
+        m.clear(); // clear 1 -> epoch 2
+        if (m._epoch !== 2) F.push(tag + ': first clear left _epoch ' + m._epoch + ', expected 2');
+        for (let n = 2; n <= EPOCH_MAX - 1; n++) m.clear(); // 65533 more: N = 65534
+        if (m._epoch !== EPOCH_MAX) F.push(tag + ': after ' + (EPOCH_MAX - 1) + ' public clears _epoch is ' + hex(m._epoch) + ', expected 0xffff');
+        if (m.size !== 0) F.push(tag + ': size ' + m.size + ' after the clears');
+        const o2 = new Map();
+        for (const k of keysB) { m.set(k, -k); o2.set(k, -k); }
+        checkState(m, o2, keysA, tag + ' 7 keys at 0xffff', F);
+        if (countEq(m._stamp, EPOCH_MAX) !== 7) F.push(tag + ': ' + countEq(m._stamp, EPOCH_MAX) + ' slots hold stamp 0xffff, expected 7');
+        m.clear(); // N = 65535: the wrap
+        if (m._epoch !== 1) F.push(tag + ': the wrapping clear left _epoch ' + hex(m._epoch) + ', expected 1');
+        if (countEq(m._stamp, 0) !== 8) F.push(tag + ': ' + (8 - countEq(m._stamp, 0)) + ' of 8 stamps nonzero after the wrap');
+        checkState(m, new Map(), [...keysA, ...keysB], tag + ' 14 keys absent after the wrap', F);
+        m.set(300, 1.5);
+        checkState(m, new Map([[300, 1.5]]), [...keysA, ...keysB], tag + ' set after the wrap', F);
+        if (m._epoch !== 1) F.push(tag + ': set moved _epoch to ' + m._epoch);
+    }, tag, F);
+    return F;
+}
+
 const SCENARIOS = {
     G1e: (C) => scenarioG1e(C),
     G1r: (C) => scenarioG1r(C),
@@ -741,6 +772,7 @@ const SCENARIOS = {
     G5: (C) => scenarioG5(C),
     G6: (C) => scenarioG6(C),
     G7: (C) => scenarioG7(C),
+    G8: (C) => scenarioG8(C),
 };
 const PARITY_ONLY = ['G7'];
 
@@ -766,8 +798,8 @@ const MUTANTS = {
     QD1: { from: 'base = fourB + this._h2(k) * 4;' + LOOP + 'if (stamp[idx] === epoch && keys[idx] === k) {', to: 'base = fourB + this._h2(k) * 4;' + LOOP + 'if (stamp[idx] && keys[idx] === k) {', fails: ['G5'] },
     QP0: { from: 'let base = b1 * 4;' + LOOP + 'if (stamp[idx] !== epoch) {', to: 'let base = b1 * 4;' + LOOP + 'if (!stamp[idx]) {', fails: ['G1p'] },
     QP1: { from: 'base = fourB + b2 * 4;' + LOOP + 'if (stamp[idx] !== epoch) {', to: 'base = fourB + b2 * 4;' + LOOP + 'if (!stamp[idx]) {', fails: ['G1p'] },
-    QW: { from: 'if (this._epoch === CUCKOO_EPOCH_MAX) {', to: 'if (this._epoch >= CUCKOO_EPOCH_MAX - 1) {', fails: ['G2', 'G3', 'G6'] },
-    QU: { from: 'this._stamp = new Uint32Array(total);', to: 'this._stamp = new Uint16Array(total);', fails: ['G2'] },
+    QW: { from: 'if (this._epoch === CUCKOO_EPOCH_MAX) {', to: 'if (this._epoch >= CUCKOO_EPOCH_MAX - 1) {', fails: ['G2', 'G3', 'G6', 'G8'] },
+    QU: { from: 'this._stamp = new Uint16Array(total);', to: 'this._stamp = new Uint8Array(total);', fails: ['G2', 'G8'] },
     QF: { from: L4, to: 'for (let i = 0, e = this._epoch; i < total; i++) if (stamp[i] === e) fn(keys[i], vals[i], this);', fails: ['G4fe'] },
     QI: { from: L5, to: 'for (let i = 0, e = this._epoch; i < total; i++) if (stamp[i] === e) yield [keys[i], vals[i]];', fails: ['G4it'] },
     QX8: { from: RESTORE, to: 'this._seed = oldSeed; this._seed2 = oldSeed2;\n        stamp.fill(0, 0, this._fourB); this._size = 0;', fails: ['G1x'] },
@@ -803,13 +835,14 @@ const LIVE_TITLES = {
     G1r: 'G1 a forced re-seed over stale stamps keeps exactly the live entries; the walks agree with the slot scan',
     G1p: 'G1 _place treats stale stamps as free in both tables (private call; pins the Rules line)',
     G1x: 'G1 a total re-seed failure with leftovers in both tables restores the logical contents and both seeds',
-    G2: 'G2 the wrap bound with live entries: 0x3ffffffe -> 0x3fffffff (no refill) -> 1, public surface at the bound',
+    G2: 'G2 the wrap bound with live entries: 0xfffe -> 0xffff (no refill) -> 1, public surface at the bound',
     G3: 'G3 capacity 1: set / update / delete / clear / ceiling reject / wrap',
     G4fe: 'G4 a wrapping clear, a second clear and sets inside one forEach walk',
     G4it: 'G4 a wrapping clear, a second clear and sets between next() calls of one iterator',
     G5: 'G5 the same key across delete / clear / set (stale in table 0, table 1 and both)',
-    G6: 'G6 clear() on an empty map: epoch + 3, columns untouched; 0x3ffffffe -> 0x3fffffff -> 1 (refill) -> 2',
+    G6: 'G6 clear() on an empty map: epoch + 3, columns untouched; 0xfffe -> 0xffff -> 1 (refill) -> 2',
     G7: 'G7 key / value boundary matrix across clears (PARITY-ONLY, public surface)',
+    G8: 'G8 capacity 1: the wrap reached by public clear() calls only (65534 clears to 0xffff, the 65535th wraps)',
 };
 for (const id of Object.keys(SCENARIOS)) {
     test('live build: ' + LIVE_TITLES[id], () => {

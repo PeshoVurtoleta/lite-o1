@@ -1,13 +1,18 @@
 /**
  * @zakkster/lite-o1 -- CuckooMap stamped clear (B1 / T2, node:test).
  *
- * Independent oracle written from SPEC-B1 (L1-L5, ASSERTIONS A1-A3). Each check is
- * `scenario(Ctor) -> failures[]`: the live build must return [] and each named mutant (one exact
- * single-match substitution on the live O1.js TEXT, written to an mkdtemp O1.mjs) must return >= 1.
+ * Independent oracle written from SPEC-B1 + SPEC-B1-U16 (Uint16 stamp column, epoch in [1, 65535];
+ * ASSERTIONS A1-A3). Each check is `scenario(Ctor) -> failures[]`: the live build must return []
+ * and each named mutant (exact single-match substitution(s) on the live O1.js TEXT, written to an
+ * mkdtemp O1.mjs) must return >= 1.
  *   A1 O(1) non-wrap clear + stamps after churn / re-seed   FAILS on M3
- *   A2 forced wrap                                          FAILS on M1, M2, M6
+ *   A2 forced wrap (seam)                                   FAILS on M1, M2, M6, M8, OLD
  *   A3 re-entrant clear during forEach / iterator           FAILS on M4 (forEach), M5 (iterator)
- * Seam: tests write m._epoch only UPWARD and only while size === 0.
+ *      (arms: no wrap, wrap by seam, wrap by public clears)
+ *   Wpub  public-surface wrap, no `_` read, no seam          FAILS on M1, M2, M6, M8; [] on OLD, M9
+ *   Wpriv private stamp state (Uint16, epoch values)         FAILS on M3, M9, OLD
+ * Seam: tests write m._epoch only UPWARD and only while size === 0 (Wpub / Wpriv / the seam-free
+ * arms write none).
  * Expected values come from the spec (counts, epochs) or from independent slot scans of the
  * public-by-contract columns _stamp / _keys / _vals; never from running the build and copying.
  *
@@ -32,7 +37,7 @@ if (SRC_ENV !== undefined) {
 const LIVE = (await import(pathToFileURL(SRC).href)).CuckooMap;
 if (typeof LIVE !== 'function') throw new Error('[CuckooMapStamp] no CuckooMap export in ' + SRC);
 
-const EPOCH_MAX = 0x3fffffff; // 2^30 - 1 (L1, Q-EPOCH)
+const EPOCH_MAX = 0xffff; // 2^16 - 1 (U1, Q-FIX)
 
 // ---------------------------------------------------------------- helpers
 function mulberry32(a) { // seeded 32-bit-exact PRNG
@@ -142,13 +147,15 @@ function scenarioA2(Ctor) {
 }
 
 // ---------------------------------------------------------------- A3
-// mode: 'forEach' | 'iter'; wrap: seam the epoch to the max so the mid-walk clear() wraps.
+// mode: 'forEach' | 'iter'; wrap: false | 'seam' | 'public'. 'seam' writes the epoch to the max so the
+// mid-walk clear() wraps; 'public' reaches the max with EPOCH_MAX - 1 public clears (no `_epoch` write).
 function scenarioA3(Ctor, mode, wrap) {
     const failures = [];
-    const tag = 'A3 ' + mode + (wrap ? ' wrap' : '');
+    const tag = 'A3 ' + mode + (wrap ? ' wrap-' + wrap : '');
     guard(() => {
         const m = new Ctor(256, 7);
-        if (wrap) { m.clear(); m._epoch = EPOCH_MAX; } // size 0, upward only
+        if (wrap === 'seam') { m.clear(); m._epoch = EPOCH_MAX; } // size 0, upward only
+        else if (wrap === 'public') { for (let c = 0; c < EPOCH_MAX - 1; c++) m.clear(); } // 1 + 65534 = 65535
         for (let k = 0; k < 100; k++) m.set(k, k + 1000);
         if (m.size !== 100) failures.push(tag + ': setup size ' + m.size);
         // first live slot in slot order (independent scan; the walk is slot-ordered)
@@ -233,34 +240,150 @@ function scenarioA7(Ctor) {
     return failures;
 }
 
+// ---------------------------------------------------------------- W (public wrap + private stamp state)
+// One op sequence on new Ctor(256, 7), NO `_epoch` write. N = clears so far. The sequence is driven once
+// per Ctor; `pub` holds the public-surface failures (no `_` field is read to feed them), `priv` the
+// private-state failures of A2 (Uint16 column, epoch values, stamp counts).
+//   set 0..199; clear (N 1); set 1000..1009; clear x 65533 (N 65534, epoch at the bound);
+//   set 2000..2049; clear (N 65535, the wrap); set 5000..5049, update set(5000, -1), delete(5001);
+//   clear x 65535 (N 131070); set(7, 7).
+// Expected epoch after N clears = 1 + (N mod 65535): 2, 65535, 1, 1 (spec arithmetic, not a build run).
+const wCache = new WeakMap();
+function scenarioW(Ctor) {
+    if (wCache.has(Ctor)) return wCache.get(Ctor);
+    const pub = [], priv = [];
+    const walk = (m) => {
+        let fe = 0, it = 0;
+        m.forEach(() => { fe++; });
+        for (const e of m) { if (e) it++; }
+        return [fe, it];
+    };
+    const presentCount = (m, keys) => { let n = 0; for (const k of keys) if (m.has(k) || m.get(k) !== undefined) n++; return n; };
+    const earlier = []; // the 260 keys set before the wrap clear: 0..199, 1000..1009, 2000..2049
+    guard(() => {
+        const m = new Ctor(256, 7); // 512 slots
+        // ---- fresh private shape (A2): Uint16 column, 2 B per slot
+        if (!(m._stamp instanceof Uint16Array)) priv.push('W: _stamp is not a Uint16Array');
+        if (m._stamp.BYTES_PER_ELEMENT !== 2) priv.push('W: BYTES_PER_ELEMENT ' + m._stamp.BYTES_PER_ELEMENT + ' !== 2');
+        if (m._stamp.length !== 512) priv.push('W: _stamp.length ' + m._stamp.length + ' !== 512');
+        if (m._stamp.byteLength !== 1024) priv.push('W: _stamp.byteLength ' + m._stamp.byteLength + ' !== 1024');
+        if (m._stamp.byteLength !== 2 * m._keys.length) priv.push('W: _stamp.byteLength ' + m._stamp.byteLength + ' !== 2 x _keys.length ' + m._keys.length);
+        if (m._epoch !== 1) priv.push('W: fresh _epoch ' + m._epoch + ' !== 1');
+        // ---- set 0..199, clear (N 1)
+        for (let k = 0; k < 200; k++) { m.set(k, k + 1); earlier.push(k); }
+        if (m.size !== 200) pub.push('W: size ' + m.size + ' !== 200 after 200 sets');
+        m.clear();
+        if (m.size !== 0) pub.push('W: size ' + m.size + ' after clear N=1');
+        if (presentCount(m, earlier) !== 0) pub.push('W: keys 0..199 present after clear N=1');
+        if (m._epoch !== 2) priv.push('W: _epoch ' + m._epoch + ' !== 2 at N=1');
+        const s1 = countEq(m._stamp, 1);
+        if (s1 !== 200) priv.push('W: ' + s1 + ' slots hold stamp 1 after the first clear, expected 200');
+        // ---- set 1000..1009, clear x 65533 (N 65534)
+        const mid = [];
+        for (let k = 1000; k < 1010; k++) { m.set(k, k); mid.push(k); earlier.push(k); }
+        if (m.size !== 10) pub.push('W: size ' + m.size + ' !== 10 after 10 sets');
+        for (let c = 0; c < 65533; c++) m.clear();
+        if (m.size !== 0) pub.push('W: size ' + m.size + ' at N=65534');
+        if (presentCount(m, mid) !== 0) pub.push('W: keys 1000..1009 present at N=65534');
+        if (m._epoch !== 65535) priv.push('W: _epoch ' + m._epoch + ' !== 65535 at N=65534');
+        // ---- at the bound: set 2000..2049, read back, walks
+        const bound = [];
+        for (let k = 2000; k < 2050; k++) { m.set(k, k * 2); bound.push(k); earlier.push(k); }
+        let miss = 0, wrongV = 0;
+        for (const k of bound) { if (!m.has(k)) miss++; if (m.get(k) !== k * 2) wrongV++; }
+        if (miss !== 0) pub.push('W: ' + miss + ' of 50 bound keys missing at the bound');
+        if (wrongV !== 0) pub.push('W: ' + wrongV + ' of 50 bound keys read a wrong value');
+        if (m.size !== 50) pub.push('W: size ' + m.size + ' !== 50 at the bound');
+        let w = walk(m);
+        if (w[0] !== 50) pub.push('W: forEach visited ' + w[0] + ' !== 50 at the bound');
+        if (w[1] !== 50) pub.push('W: iterator visited ' + w[1] + ' !== 50 at the bound');
+        const sb = countEq(m._stamp, 65535);
+        if (sb !== 50) priv.push('W: ' + sb + ' slots hold stamp 65535 at the bound, expected 50');
+        if (earlier.length !== 260) pub.push('W: oracle bug, ' + earlier.length + ' earlier keys');
+        // ---- the wrap clear (N 65535)
+        m.clear();
+        if (m.size !== 0) pub.push('W: size ' + m.size + ' after the wrap clear');
+        const back = presentCount(m, earlier);
+        if (back !== 0) pub.push('W: ' + back + ' of 260 earlier keys present after the wrap clear');
+        w = walk(m);
+        if (w[0] !== 0) pub.push('W: forEach visited ' + w[0] + ' after the wrap clear');
+        if (w[1] !== 0) pub.push('W: iterator visited ' + w[1] + ' after the wrap clear');
+        if (m._epoch !== 1) priv.push('W: _epoch ' + m._epoch + ' !== 1 at N=65535 (the wrap)');
+        const nz = 512 - countEq(m._stamp, 0);
+        if (nz !== 0) priv.push('W: ' + nz + ' of 512 stamps nonzero after N=65535');
+        // ---- P3: set 5000..5049 after the wrap
+        const post = [];
+        for (let j = 0; j < 50; j++) { m.set(5000 + j, 5000 + j); post.push(5000 + j); }
+        let pm = 0, pv = 0;
+        for (let j = 0; j < 50; j++) { if (!m.has(5000 + j)) pm++; if (m.get(5000 + j) !== 5000 + j) pv++; }
+        if (pm !== 0) pub.push('W: P3 ' + pm + ' of 50 post-wrap keys not present');
+        if (pv !== 0) pub.push('W: P3 ' + pv + ' of 50 post-wrap keys read a wrong value');
+        if (m.size !== 50) pub.push('W: P3 size ' + m.size + ' !== 50');
+        w = walk(m);
+        if (w[0] !== 50) pub.push('W: P3 forEach visited ' + w[0] + ' !== 50');
+        if (w[1] !== 50) pub.push('W: P3 iterator visited ' + w[1] + ' !== 50');
+        m.set(5000, -1);
+        if (m.size !== 50) pub.push('W: size ' + m.size + ' !== 50 after the update');
+        if (m.get(5000) !== -1) pub.push('W: update of 5000 reads ' + m.get(5000));
+        m.delete(5001);
+        if (m.size !== 49) pub.push('W: size ' + m.size + ' !== 49 after delete(5001)');
+        if (m.has(5001)) pub.push('W: 5001 present after delete');
+        // ---- clear x 65535 (N 131070)
+        for (let c = 0; c < 65535; c++) m.clear();
+        if (m.size !== 0) pub.push('W: size ' + m.size + ' at N=131070');
+        if (presentCount(m, post) !== 0) pub.push('W: post-wrap keys present at N=131070');
+        if (m._epoch !== 1) priv.push('W: _epoch ' + m._epoch + ' !== 1 at N=131070');
+        const nz2 = 512 - countEq(m._stamp, 0);
+        if (nz2 !== 0) priv.push('W: ' + nz2 + ' of 512 stamps nonzero after N=131070');
+        m.set(7, 7);
+        if (m.size !== 1 || !m.has(7) || m.get(7) !== 7) pub.push('W: set(7, 7) does not read back after N=131070 (size ' + m.size + ')');
+    }, 'W', pub);
+    const r = { pub, priv };
+    wCache.set(Ctor, r);
+    return r;
+}
+
 const SCENARIOS = {
     A1: (C) => scenarioA1(C),
     A2: (C) => scenarioA2(C),
-    A3fe: (C) => scenarioA3(C, 'forEach', false).concat(scenarioA3(C, 'forEach', true)),
+    A3fe: (C) => scenarioA3(C, 'forEach', false).concat(scenarioA3(C, 'forEach', 'seam'), scenarioA3(C, 'forEach', 'public')),
+    A3fePub: (C) => scenarioA3(C, 'forEach', 'public'),
     A7: (C) => scenarioA7(C),
-    A3it: (C) => scenarioA3(C, 'iter', false).concat(scenarioA3(C, 'iter', true)),
+    A3it: (C) => scenarioA3(C, 'iter', false).concat(scenarioA3(C, 'iter', 'seam'), scenarioA3(C, 'iter', 'public')),
+    A3itPub: (C) => scenarioA3(C, 'iter', 'public'),
+    Wpub: (C) => scenarioW(C).pub,
+    Wpriv: (C) => scenarioW(C).priv,
 };
 
 // ---------------------------------------------------------------- mutants (exact single-match text substitutions)
 const L4 = 'for (let i = 0; i < total; i++) if (stamp[i] === this._epoch) fn(keys[i], vals[i], this);';
 const L5 = 'for (let i = 0; i < total; i++) if (stamp[i] === this._epoch) yield [keys[i], vals[i]];';
+const U1_FROM = 'const CUCKOO_EPOCH_MAX = 0xffff;';
+const U2_FROM = 'this._stamp = new Uint16Array(total);';
+const WRAP = 'this._stamp.fill(0); this._epoch = 1;';
+// subs: list of [from, to]; each is count-checked to exactly 1 on the live text. pubClean: Wpub must be [].
 const MUTANTS = {
-    M1: { from: 'this._stamp.fill(0); this._epoch = 1;', to: 'this._epoch = 1;', fails: ['A2'] },
-    M2: { from: 'this._stamp.fill(0); this._epoch = 1;', to: 'this._stamp.fill(0); this._epoch = 0;', fails: ['A2'] },
-    M3: { from: 'if (this._epoch === CUCKOO_EPOCH_MAX) {', to: 'if (this._epoch !== 0) {', fails: ['A1'] },
-    M4: { from: L4, to: 'for (let i = 0, e = this._epoch; i < total; i++) if (stamp[i] === e) fn(keys[i], vals[i], this);', fails: ['A3fe'] },
-    M5: { from: L5, to: 'for (let i = 0, e = this._epoch; i < total; i++) if (stamp[i] === e) yield [keys[i], vals[i]];', fails: ['A3it'] },
-    M7: { from: 'this._seed = oldSeed; this._seed2 = oldSeed2;\n        stamp.fill(0); this._size = 0;', to: 'this._seed = oldSeed; this._seed2 = oldSeed2;\n        this._size = 0;', fails: ['A7'] },
-    M6: { from: 'const CUCKOO_EPOCH_MAX = 0x3fffffff;', to: 'const CUCKOO_EPOCH_MAX = 0x7fffffff;', fails: ['A2'] },
+    M1: { subs: [[WRAP, 'this._epoch = 1;']], fails: ['A2', 'Wpub'] },
+    M2: { subs: [[WRAP, 'this._stamp.fill(0); this._epoch = 0;']], fails: ['A2', 'Wpub'] },
+    M3: { subs: [['if (this._epoch === CUCKOO_EPOCH_MAX) {', 'if (this._epoch !== 0) {']], fails: ['A1', 'Wpriv'] },
+    M4: { subs: [[L4, 'for (let i = 0, e = this._epoch; i < total; i++) if (stamp[i] === e) fn(keys[i], vals[i], this);']], fails: ['A3fe', 'A3fePub'] },
+    M5: { subs: [[L5, 'for (let i = 0, e = this._epoch; i < total; i++) if (stamp[i] === e) yield [keys[i], vals[i]];']], fails: ['A3it', 'A3itPub'] },
+    M7: { subs: [['this._seed = oldSeed; this._seed2 = oldSeed2;\n        stamp.fill(0); this._size = 0;', 'this._seed = oldSeed; this._seed2 = oldSeed2;\n        this._size = 0;']], fails: ['A7'] },
+    M6: { subs: [[U1_FROM, 'const CUCKOO_EPOCH_MAX = 0x10000;']], fails: ['A2', 'Wpub'] },
+    M8: { subs: [[U1_FROM, 'const CUCKOO_EPOCH_MAX = 0x3fffffff;']], fails: ['A2', 'Wpub'] }, // half-change: Uint16 column, old bound
+    M9: { subs: [[U2_FROM, 'this._stamp = new Uint32Array(total);']], fails: ['Wpriv'], pubClean: true }, // half-change: Uint32 column, new bound
+    OLD: { subs: [[U2_FROM, 'this._stamp = new Uint32Array(total);'], [U1_FROM, 'const CUCKOO_EPOCH_MAX = 0x3fffffff;']], fails: ['Wpriv', 'A2'], pubClean: true }, // code-equal to the pre-B1-U16 build
 };
 
 const mutantCache = new Map();
 async function loadMutant(name) {
     if (mutantCache.has(name)) return mutantCache.get(name);
-    const { from, to } = MUTANTS[name];
-    const parts = SRC_TEXT.split(from);
-    if (parts.length - 1 !== 1) assert.fail('mutant ' + name + ': anchor matched ' + (parts.length - 1) + ' times (need exactly 1): ' + from);
-    const mutated = parts[0] + to + parts[1];
+    let mutated = SRC_TEXT;
+    for (const [from, to] of MUTANTS[name].subs) {
+        const parts = mutated.split(from);
+        if (parts.length - 1 !== 1) assert.fail('mutant ' + name + ': anchor matched ' + (parts.length - 1) + ' times (need exactly 1): ' + from);
+        mutated = parts[0] + to + parts[1];
+    }
     if (mutated === SRC_TEXT) assert.fail('mutant ' + name + ': substitution is a no-op');
     const dir = mkdtempSync(join(tmpdir(), 'cucustamp-'));
     try {
@@ -290,13 +413,27 @@ test('live build: A3 re-entrant clear during the iterator (non-wrap and wrap)', 
 test('live build: A7 total re-seed failure restores the logical contents', () => {
     assert.deepEqual(SCENARIOS.A7(LIVE), []);
 });
-test('live build: the epoch stays a Smi in [1, 2^30 - 1] across the wrap (Q-EPOCH)', () => {
+test('live build: Wpub public-surface wrap (no _ read, no seam)', () => {
+    assert.deepEqual(SCENARIOS.Wpub(LIVE), []);
+});
+test('live build: Wpriv private stamp state (Uint16 column, epoch values)', () => {
+    assert.deepEqual(SCENARIOS.Wpriv(LIVE), []);
+});
+test('live build: the epoch stays in [1, 65535] across the wrap (Q-FIX)', () => {
     const m = new LIVE(8);
-    m._epoch = EPOCH_MAX - 1;
+    m._epoch = EPOCH_MAX - 1; // seam arm
     m.clear();
     assert.equal(m._epoch, EPOCH_MAX);
     m.clear(); // the clear that would pass the bound wraps
     assert.equal(m._epoch, 1);
+    // seam-free arm: 1 + 65534 clears = 65535, +1 wraps to 1, +65535 returns to 1 (1 + N mod 65535)
+    const f = new LIVE(8);
+    for (let c = 0; c < EPOCH_MAX - 1; c++) f.clear();
+    assert.equal(f._epoch, EPOCH_MAX);
+    f.clear();
+    assert.equal(f._epoch, 1);
+    for (let c = 0; c < EPOCH_MAX; c++) f.clear();
+    assert.equal(f._epoch, 1);
 });
 
 for (const name of Object.keys(MUTANTS)) {
@@ -307,5 +444,6 @@ for (const name of Object.keys(MUTANTS)) {
             assert.ok(f.length >= 1, name + ' survived ' + id + ' (0 failures)');
             console.log('[CuckooMapStamp] ' + name + ' x ' + id + ': ' + f.length + ' failure(s); first: ' + f[0]);
         }
+        if (MUTANTS[name].pubClean) assert.deepEqual(SCENARIOS.Wpub(C), [], name + ': Wpub must be [] (public surface equal to the real build)');
     });
 }

@@ -3062,7 +3062,7 @@ export class RingLog {
 /** Largest requested CuckooMap capacity: keeps total slots (8*B) under 2^31. */
 const CUCKOO_MAX_CAP = 0x40000000; // 2^30
 /** Largest live epoch of the stamp column: the clear() that would pass it restarts at 1. */
-const CUCKOO_EPOCH_MAX = 0x3fffffff; // 2^30 - 1
+const CUCKOO_EPOCH_MAX = 0xffff; // 2^16 - 1 = the largest value a Uint16 stamp holds; never raise it alone
 /** 53-bit safe-integer key ceiling: |k| <= 2^53 (Number.isSafeInteger range). */
 const CUCKOO_KEY_MAX = 9007199254740991; // 2^53 - 1
 /** Max fresh seeds a single set() will try before it fails closed. */
@@ -3178,7 +3178,7 @@ export class CuckooMap {
         this._mask = B - 1;                        // bucket index mask (B is a power of two)
         this._fourB = B * 4;                       // slot base of table 1 (table 0 is [0, 4B))
         this._cap = Math.floor((total * 9) / 10);  // usable capacity = floor(0.9 * total)
-        this._stamp = new Uint32Array(total);      // stamp column: live iff _stamp[i] === _epoch; 0 = dead
+        this._stamp = new Uint16Array(total);      // stamp column: live iff _stamp[i] === _epoch; 0 = dead
         this._epoch = 1;                           // live epoch, in [1, CUCKOO_EPOCH_MAX]; 0 is never live
         this._keys = new Float64Array(total);      // key column (safe integers, exact in f64)
         this._vals = new Float64Array(total);      // value column (any clean number)
@@ -3336,9 +3336,9 @@ export class CuckooMap {
     /**
      * Empty the map. O(1): bumps the live epoch and resets size; no slot is written. Stamps of
      * older epochs read dead; the key / value columns stay untouched (unreachable: every read
-     * compares the stamp first; no references). The epoch stays in [1, 2^30 - 1]: the clear
-     * that would pass it refills _stamp with 0 and restarts at 1 -- one O(capacity) clear per
-     * 2^30 - 1 clears.
+     * compares the stamp first; no references). The epoch stays in [1, 65535]: the clear that
+     * would pass it refills _stamp with 0 and restarts at 1 -- one O(capacity) refill per 65535
+     * clears.
      */
     clear() { if (this._epoch === CUCKOO_EPOCH_MAX) { this._stamp.fill(0); this._epoch = 1; } else this._epoch++; this._size = 0; }
 

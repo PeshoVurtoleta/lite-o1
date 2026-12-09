@@ -358,7 +358,7 @@ function ctRankLower(n) {
 function ctTouchedFor(member, n) {
     if (member === 'SparseSet') return 8 * n;                      // _sparse (4n) + _dense (4n)
     if (member === 'UnionFind') return 4 * n;                      // _parent
-    if (member === 'CuckooMap') return 12 * ctCuckooSlots(n);      // _stamp (4) + _keys (8) per slot
+    if (member === 'CuckooMap') return 10 * ctCuckooSlots(n);      // _stamp (2) + _keys (8) per slot
     if (member === 'BitSet') return 4 * Math.ceil(n / 32);         // _w
     // RankSelect: _w + _l0 (one Float64) + _l1 + _l2 (numLower + 1 Uint32 each)
     return 4 * Math.ceil(n / 32) + 8 + 8 * (ctRankLower(n) + 1);
@@ -439,7 +439,7 @@ export function allocBytes(member, n) {
     if (!ctIsPow2(n)) throw new Error('[bench] allocBytes: n must be a power of two, got ' + String(n));
     if (member === 'SparseSet') return 8 * n;                      // _sparse + _dense
     if (member === 'UnionFind') return 8 * n;                      // _parent + _size
-    if (member === 'CuckooMap') return 20 * ctCuckooSlots(n);      // _stamp + _keys + _vals
+    if (member === 'CuckooMap') return 18 * ctCuckooSlots(n);      // _stamp + _keys + _vals
     if (member === 'BitSet') {
         const W = Math.ceil(n / 32);
         const L1 = Math.ceil(W / 32);
