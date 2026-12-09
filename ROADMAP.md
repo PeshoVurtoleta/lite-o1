@@ -829,13 +829,13 @@ reproduces it under `quiet-lock.mjs`.
 
 | id | item | where (checked 2026-10-18 at 1.11.1) | size | SETTLE FIRST |
 | --- | --- | --- | --- | --- |
-| **P1** | CuckooMap stamped clear: O(capacity) -> O(1) | checked at 1.11.1: `_occ = new Uint8Array(total)`, `clear() { this._occ.fill(0); ... }` (both replaced) | tiny | LANDED at 81be17b (2026-12-08, unreleased); stamp column narrowed to `Uint16Array` at 38e26e4 (unit B1-U16, 2026-12-09, unreleased; bound 65535, bytes per slot 17 -> 18); the A/B of the hot-path cost of `_stamp[i] === _epoch` against the old `_occ[i] === 1` is still pending (STATISTICAL tier, not measured) |
+| **P1** | CuckooMap stamped clear: O(capacity) -> O(1) | checked at 1.11.1: `_occ = new Uint8Array(total)`, `clear() { this._occ.fill(0); ... }` (both replaced) | tiny | LANDED at 81be17b (2026-12-08); stamp column narrowed to `Uint16Array` at 38e26e4 (unit B1-U16, 2026-12-09; both released in 1.13.2; bound 65535, bytes per slot 17 -> 18); the A/B of the hot-path cost of `_stamp[i] === _epoch` against the old `_occ[i] === 1` is still pending (STATISTICAL tier, not measured) |
 | **P2** | BitSet summary-guided clear: O(W) -> O(non-empty words + summary) | `O1.js:3849-3855` (`clear()` fills `_w`, `_s1`, `_s2`, `_s3`) | tiny | none |
 | **P3** | Cache-tier disclosure curve: random-key ns/op per member and size, labelled by memory tier | witness output + benchmark v3 tier labels | small | SETTLED 2026-12-08 (maintainer): keep "witnesses its constant", add ONE scoped disclosure |
 
 ### P1 -- CuckooMap stamped clear
 
-- Status: LANDED at `81be17b` (unit B1, 2026-12-08, unreleased; VERSION stays 1.13.1). The proposal
+- Status: LANDED at `81be17b` (unit B1, 2026-12-08; released in 1.13.2). The proposal
   below is kept as history; it differs from what landed in three ways (the first by maintainer
   ruling Q-EPOCH, 2026-12-08, revised by Q-FIX, see the second bullet below):
   - the epoch bound is 65535 (`CUCKOO_EPOCH_MAX`), not 2^32, so `_epoch` and every stamp stay
@@ -844,7 +844,7 @@ reproduces it under `quiet-lock.mjs`.
     clear() is an O(1) epoch bump; one O(capacity) stamp refill per 65535 clears, reachable through
     the public API; no wording says worst-case O(1) for `clear()`. See ADR 0017, addenda of
     2026-12-08 and 2026-12-09;
-  - the stamp column was narrowed at `38e26e4` (unit B1-U16, 2026-12-09, unreleased) by ruling
+  - the stamp column was narrowed at `38e26e4` (unit B1-U16, 2026-12-09; released in 1.13.2) by ruling
     Q-FIX, which revisits Q-EPOCH: a `Uint16Array` (the column landed at 81be17b was a
     `Uint32Array`), the epoch bound is 65535, bytes per slot 17 -> 18. See ADR 0017, addenda of
     2026-12-08 and 2026-12-09;

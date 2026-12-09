@@ -25,8 +25,8 @@ const ALIASTABLE_MAX_N = 0x4000000; // 2^26 (mirrors the module const)
 
 // --- version + surface -----------------------------------------------------
 
-test('VERSION is the frozen 1.13.1 string', () => {
-    assert.equal(VERSION, '1.13.1');
+test('VERSION is the frozen 1.13.2 string', () => {
+    assert.equal(VERSION, '1.13.2');
 });
 
 test('size / seed getters reflect construction', () => {

@@ -41,8 +41,8 @@ function crossCheckOk(f) {
 
 // --- version + surface -----------------------------------------------------
 
-test('VERSION is the frozen 1.13.1 string', () => {
-    assert.equal(VERSION, '1.13.1');
+test('VERSION is the frozen 1.13.2 string', () => {
+    assert.equal(VERSION, '1.13.2');
 });
 
 test('empty structure: getters + peekMin/popMin/frequencyOf are well-defined', () => {

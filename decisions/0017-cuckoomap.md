@@ -125,7 +125,7 @@ the worst single op, not hiding it behind the flat average.
 - Remaining post-1.0 work: SparseTable / StaticRMQ (1.3.0), which carries the "admit static,
   build-once members?" boundary call.
 
-## Addendum 2026-12-08 -- stamped O(1) clear (B1, commit 81be17b, unreleased)
+## Addendum 2026-12-08 -- stamped O(1) clear (B1, commit 81be17b, released in 1.13.2)
 
 (Amended 2026-12-09, see the next addendum: the build facts below are corrected in place to the
 current code.) `CuckooMap.clear()` is an epoch bump. The public API is unchanged (get / set /
@@ -194,7 +194,7 @@ rulings: Q-EPOCH and Q-CONST, 2026-12-08.
   (`@zakkster/lite-ab-gate`, not adopted yet). "O(1)" for `clear()` is an operation-count
   claim.
 
-## Addendum 2026-12-09 -- stamp column narrowed to Uint16Array (B1-U16, commit 38e26e4, unreleased)
+## Addendum 2026-12-09 -- stamp column narrowed to Uint16Array (B1-U16, commit 38e26e4, released in 1.13.2)
 
 Rulings: Q-FIX (maintainer, 2026-12-08) revisits Q-EPOCH; Q-WRAP (maintainer, 2026-12-09). The
 public API is unchanged.

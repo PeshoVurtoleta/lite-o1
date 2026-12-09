@@ -4,11 +4,12 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.13.2] - 2026-12-09
 
-Engine change, repo only until released: `CuckooMap.clear()` is an epoch bump (O(1), with one O(capacity) refill per
-65535 clears). No public API change (types, results, iteration order, seeds, re-seed behaviour and errors are
-unchanged). The roster stays at twenty-one.
+Patch: `CuckooMap.clear()` is an epoch bump (O(1), with one O(capacity) refill per 65535 clears; engine commits 81be17b
+and 38e26e4). No public API change (types, results, iteration order, seeds, re-seed behaviour and errors are
+unchanged). The roster stays at twenty-one. The released `O1.js` differs from the reviewed and gated build of that
+change (a6414f3, sha256/8 c461f320) only in the `VERSION` string and the version in its header comment (now b13750d4).
 
 ### Changed
 
@@ -44,6 +45,8 @@ unchanged). The roster stays at twenty-one.
   292 -> 353, `delete` 198 -> 217, `clear` 24 -> 57, `forEach` 68 -> 77, `_evict` 231 -> 245. Reason: the stamp
   compare plus one `_epoch` load; `clear` gains the wrap branch. `_h1`, `_h2`, `_cuHash` and `_cuFmix32` measure
   equal (22, 22, 103, 70).
+- `test/budget/limits.json` "o1" stamp 464b2d47 -> 4ddffd20 (81be17b) -> c461f320 (38e26e4) -> b13750d4 (the version
+  lines); no member limit moves after 81be17b.
 - `npm run torture`: 43 lanes (was 41), all 0 B/op: new 'CuckooMap clear' and 'CuckooMap clear wrap'.
   `npm run torture:controls` gains step 9: `LITE_O1_TORTURE_BREAK=cuck-clear` arms the two lanes and the run must exit
   non-zero.
@@ -54,10 +57,17 @@ unchanged). The roster stays at twenty-one.
 - `benchmark/CacheTier.mjs` (repo-only): the CuckooMap size model is now touched bytes per slot 9 -> 10 and
   allocated bytes per slot 17 -> 18, for future runs. The published cache-tier table measured the 1.13.0 build and
   stays a run record: no cell and no run-record text is edited.
+- `benchmark/Matrix.mjs` (repo-only): the recorded reason CuckooMap is outside `CLEAR_WITNESS` now reads "clear() is
+  an O(1) epoch bump with one O(capacity) refill per 65535 clears, not a pure counter reset on every call" (was: "an
+  O(capacity) occupancy fill"). The set stays at four members.
 
 ### Tooling
 
 - devDependency `@zakkster/lite-utils` `^1.4.1` (was `^1.1.2`).
+- Repo-only code that reads CuckooMap's private columns follows the rename `_occ` -> `_stamp` / `_epoch`:
+  the demo (`demo/index.html` and `demo/kernels.mjs` treat a slot as live iff its stamp equals the epoch;
+  `demo/Demo.test.mjs` gains a case that fails on a stamp-truthiness read), `benchmark/Dimensions.mjs` and
+  `test/perf/PerfGate.test.mjs` (byte counters).
 - `npm run audit:import` (repo-only tooling, not in the published package): runs `import-audit` on `O1.js` and
   checks the `"sideEffects": false` claim, with four must-fail controls (see ROADMAP section 3.6 and the header of
   `test/audit/import.mjs`). DETERMINISTIC; its own script, NOT part of `npm test` or `npm run verify`.
