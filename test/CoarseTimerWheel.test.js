@@ -687,3 +687,49 @@ test('differential fuzz: every timer fires ONCE at exactly its reported fire tic
         assert.equal(at, expect.get(id), `id ${id} fired at its reported fire tick`);
     }
 });
+
+// B8-B1 fix: label term of the nested-drain guard / stale-head restore (clear() + refill inside a drain callback).
+{
+    const E_CTW_throw = { tag: 'B8-B1-CTW-throw' };
+    test('clear() + refill inside a throwing drain callback: restore leaves the refilled slot intact (stale-head label check)', () => {
+        const w = new CoarseTimerWheel(16);
+        w.schedule(1, 1).schedule(2, 1).schedule(3, 1);
+        w.advance(1);
+        const cb = id => {
+            if (id === 1) {
+                w.clear();
+                for (let k = 4; k <= 8; k++) w.schedule(k, 1);
+                throw E_CTW_throw;
+            }
+        };
+        assert.throws(() => w.drainDue(cb), e => e === E_CTW_throw);
+        w.advance(1);
+        const fired = [];
+        w.drainDue(id => { fired.push(id); });
+        assert.deepEqual(fired, [4, 5, 6, 7, 8], 'refilled slot intact after clear() + refill in a drain callback');
+        assert.equal(w.size, 0);
+    });
+}
+
+// B8-B1 fix: label term of the nested-drain guard / stale-head restore (clear() + refill inside a drain callback).
+{
+    const E_CTW_nothrow = { tag: 'B8-B1-CTW-nothrow' };
+    test('clear() + refill inside a non-throwing drain callback: nested-drain guard label check keeps the wheel usable', () => {
+        const w = new CoarseTimerWheel(16);
+        w.schedule(1, 1).schedule(2, 1).schedule(3, 1);
+        w.advance(1);
+        const cb = id => {
+            if (id === 1) {
+                w.clear();
+                for (let k = 4; k <= 8; k++) w.schedule(k, 1);
+                
+            }
+        };
+        w.drainDue(cb);
+        w.advance(1);
+        const fired = [];
+        w.drainDue(id => { fired.push(id); });
+        assert.deepEqual(fired, [4, 5, 6, 7, 8], 'refilled slot intact after clear() + refill in a drain callback');
+        assert.equal(w.size, 0);
+    });
+}

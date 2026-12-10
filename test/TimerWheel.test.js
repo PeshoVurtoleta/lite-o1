@@ -890,3 +890,26 @@ test('>= 3e5-op fuzz with RE-ENTRANT reschedule/cancel INSIDE the drain fn vs a 
     assert.ok(reArms > 0 && drainCancels > 0, 'fuzz must actually reschedule AND cancel from inside the drain fn');
     assert.ok(crossCheckOk(w), 'cross-check broken after the re-entrant fuzz');
 });
+
+// B8-B1 fix: label term of the nested-drain guard / stale-head restore (clear() + refill inside a drain callback).
+{
+    const E_TW_throw = { tag: 'B8-B1-TW-throw' };
+    test('clear() + refill inside a throwing drain callback: restore leaves the refilled slot intact (stale-head label check)', () => {
+        const w = new TimerWheel(16, 8);
+        w.schedule(1, 1).schedule(2, 1).schedule(3, 1);
+        w.advance(1);
+        const cb = id => {
+            if (id === 1) {
+                w.clear();
+                for (let k = 4; k <= 8; k++) w.schedule(k, 1);
+                throw E_TW_throw;
+            }
+        };
+        assert.throws(() => w.drainDue(cb), e => e === E_TW_throw);
+        w.advance(1);
+        const fired = [];
+        w.drainDue(id => { fired.push(id); });
+        assert.deepEqual(fired, [4, 5, 6, 7, 8], 'refilled slot intact after clear() + refill in a drain callback');
+        assert.equal(w.size, 0);
+    });
+}

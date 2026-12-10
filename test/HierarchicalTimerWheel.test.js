@@ -651,3 +651,49 @@ test('>= randomized fuzz: multi-generation schedule/cancel/drain+advance fires E
     assert.ok(scheds > 0 && cancels > 0 && drains > 0 && fires > 0, 'fuzz must exercise every op');
     assert.ok(crossCheckOk(w), 'cross-check broken after the fuzz');
 });
+
+// B8-B1 fix: label term of the nested-drain guard / stale-head restore (clear() + refill inside a drain callback).
+{
+    const E_HTW_throw = { tag: 'B8-B1-HTW-throw' };
+    test('clear() + refill inside a throwing drain callback: restore leaves the refilled slot intact (stale-head label check)', () => {
+        const w = new HierarchicalTimerWheel(16);
+        w.schedule(1, 1).schedule(2, 1).schedule(3, 1);
+        w.advance(1);
+        const cb = id => {
+            if (id === 1) {
+                w.clear();
+                for (let k = 4; k <= 8; k++) w.schedule(k, 1);
+                throw E_HTW_throw;
+            }
+        };
+        assert.throws(() => w.drainDue(cb), e => e === E_HTW_throw);
+        w.advance(1);
+        const fired = [];
+        w.drainDue(id => { fired.push(id); });
+        assert.deepEqual(fired, [4, 5, 6, 7, 8], 'refilled slot intact after clear() + refill in a drain callback');
+        assert.equal(w.size, 0);
+    });
+}
+
+// B8-B1 fix: label term of the nested-drain guard / stale-head restore (clear() + refill inside a drain callback).
+{
+    const E_HTW_nothrow = { tag: 'B8-B1-HTW-nothrow' };
+    test('clear() + refill inside a non-throwing drain callback: nested-drain guard label check keeps the wheel usable', () => {
+        const w = new HierarchicalTimerWheel(16);
+        w.schedule(1, 1).schedule(2, 1).schedule(3, 1);
+        w.advance(1);
+        const cb = id => {
+            if (id === 1) {
+                w.clear();
+                for (let k = 4; k <= 8; k++) w.schedule(k, 1);
+                
+            }
+        };
+        w.drainDue(cb);
+        w.advance(1);
+        const fired = [];
+        w.drainDue(id => { fired.push(id); });
+        assert.deepEqual(fired, [4, 5, 6, 7, 8], 'refilled slot intact after clear() + refill in a drain callback');
+        assert.equal(w.size, 0);
+    });
+}
