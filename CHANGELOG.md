@@ -4,7 +4,12 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.13.3] - 2026-12-10
+
+Patch: the three timing wheels' `drainDue` throw contract and nested-drain guard (engine 06fadbb; tests 775b6be and
+bf5dccb; budget 08314b6; docs 83d615f). No public API change (no new method, type or export). The roster stays at
+twenty-one. The released `O1.js` differs from the reviewed and gated build of that change (bf5dccb, sha256/8
+69c53ea5) only in the `VERSION` string and the version in its header comment (now 047d36ab).
 
 ### Fixed
 
@@ -29,8 +34,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   All three stay below 460; the hot inlining edges are kept (same edges before and after on all three drivers).
   Every other method's budget is unchanged. `npm run budget`: 21 / 21 members within, 0 over, 43 / 43 controls
   held (each limit minus 1 reads OVER, so every limit equals the measured length).
-- No speed claim: the drainDue cost of the guard and the try / catch is not measured in a quiet window
-  (statistical; witness / test:perf pending).
+- `test/budget/limits.json` "o1" stamp b13750d4 -> 047d36ab. 08314b6 measured the three limits above on the
+  06fadbb build (69c53ea5) but left the stamp at b13750d4; the release stamps the build it ships (69c53ea5 plus the
+  version lines = 047d36ab). No member limit moves after 08314b6.
+- No speed claim: the drainDue cost of the guard and the try / catch is not measured (statistical tier; no timing
+  A/B was run).
 - Docs (README, GUIDE, llms.txt, O1.d.ts, ADR 0014 amendment, ADR 0015, ADR 0022): the throw contract and the
   nested-drain guard; the earlier statements that a throw abandons the rest of the drain are corrected.
 
@@ -40,7 +48,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repopulate, nested drain, nested no-op, retention (1000 cycles), a seeded fuzz with throws over 200 seeds x 300
   ops, a no-throw parity digest against the pre-change golden; plus the CoarseTimerWheel cross-level case).
 - +5 wheel tests (`TimerWheel.test.js` +1, `HierarchicalTimerWheel.test.js` +2, `CoarseTimerWheel.test.js` +2):
-  clear() + refill inside a drain callback, throwing and non-throwing. `npm test`: 1144 / 1144 pass, 0 fail.
+  clear() + refill inside a drain callback, throwing and non-throwing.
+- New `test/WheelDrainNestedQa.test.js`: 9 tests, the nested-drain boundary suite. `TimerWheel` and
+  `HierarchicalTimerWheel` (2 each): a nested `RangeError` caught inside a callback lets the outer drain go on;
+  a nested drain from the last callback drains normally. `CoarseTimerWheel` (5, a tick with level-0 and level-1
+  timers due): the nested guard from a level-0 and from a level-1 callback, a nested drain from the last level-0
+  callback (the level-1 bucket drains inside it), a level-1 no-op, and a level-1 throw after a delay-0 schedule.
+  `npm test`: 1153 / 1153 pass, 0 fail (was 1108 at 1.13.2).
 - `npm run torture`: 43 -> 46 lanes, all 0 B/op (new: 'TimerWheel throw', 'HierarchicalTimerWheel throw',
   'CoarseTimerWheel throw'; scavenge lanes 0, 0 minor GCs per window of 200000 calls each); leak size 0/0,
   findings 0, gc major 0.

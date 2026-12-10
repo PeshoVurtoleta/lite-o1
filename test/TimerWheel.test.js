@@ -66,8 +66,8 @@ function snapshot(w) {
 
 // --- version + surface -----------------------------------------------------
 
-test('VERSION is the frozen 1.13.2 string', () => {
-    assert.equal(VERSION, '1.13.2');
+test('VERSION is the frozen 1.13.3 string', () => {
+    assert.equal(VERSION, '1.13.3');
 });
 
 test('empty wheel: getters + has/cancel/drainDue/iterate are well-defined', () => {
