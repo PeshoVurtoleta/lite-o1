@@ -22,6 +22,11 @@
  * `npm install` fails with a remedy, not a stack trace.
  */
 
+// SPEC-B8 T7: the wheel throw lanes' sentinel, built ONCE at module scope. Each throw lane's
+// catch accepts only this identity (or, under LITE_O1_TORTURE_BREAK=wheel-throw, the arm's own
+// fresh Error); anything else rethrows, so an engine that swaps or wraps the error fails loudly.
+const WHEEL_THROW_SENTINEL = new Error('[torture] wheel throw sentinel (must be caught by its lane)');
+
 async function main() {
     if (typeof globalThis.gc !== 'function') {
         process.stderr.write(
@@ -74,6 +79,13 @@ async function main() {
     const BREAK_SCAV = process.env.LITE_O1_TORTURE_BREAK === 'scav';
     const BREAK_MAJOR = process.env.LITE_O1_TORTURE_BREAK === 'major';
     const BREAK_PAUSE = process.env.LITE_O1_TORTURE_BREAK === 'pause';
+    // SPEC-B8 T7: wheel-throw arms the three wheel throw lanes ONLY: their throwing callback
+    // throws a FRESH `new Error(WHEEL_THROW_BREAK_MSG)` per op instead of the hoisted sentinel --
+    // a TRANSIENT allocation (it dies young). The retained-bytes lanes stay blind (still 0 B/op on
+    // the GATE line, the measureAllocs retained-only trap shown on purpose) and the scavenge-count
+    // lane must catch each wheel. Every other lane runs clean.
+    const BREAK_WHEEL_THROW = process.env.LITE_O1_TORTURE_BREAK === 'wheel-throw';
+    const WHEEL_THROW_BREAK_MSG = '[torture] wheel-throw arm: a fresh Error per op';
     const scavHold = [null]; // the scav arm's transient: overwritten every op, never accumulated
     // `node --expose-gc ... test/torture.mjs --scav-child`: the scavenge-count child (S2),
     // spawned by this same file; it runs only the allocLane steps (phase 2a-scav).
@@ -620,6 +632,55 @@ async function main() {
     const twAllocRes = allocLane('TimerWheel', twStep, 100000);
     const twNoop = () => {};
 
+    // Wheel throw lanes (SPEC-B8 T7): the drainDue callback-throw contract on the hot path. Each
+    // wheel gets its own small instance; one step = schedule 1, 2, 3 at delay 0 -> drainDue(wtFn)
+    // with the throw armed: wtFn on id 1 schedules 4 at delay 0 (a live delay-0 reschedule DURING
+    // the failed drain -> the restore's live-prepend branch) and throws the module-scope sentinel;
+    // the lane's catch accepts only that identity (or the wheel-throw arm's Error) and rethrows
+    // anything else. The restore must re-link the un-fired remainder [2, 3] at the FRONT of the
+    // real due list, ahead of 4, so the re-drain (throw disarmed, wtFn records ids into WT) fires
+    // exactly [2, 3, 4] and leaves size 0; else a cold `[torture] <lane>` RangeError. Then
+    // advance(1) must be legal. ONE hoisted wtFn serves both drains of all three wheels, so each
+    // wheel's drainDue fn call site sees at most 4 targets (phase-1 noop, the rolling re-arm, the
+    // 2b noop, wtFn). WT is an Int32Array (Smi slots only): [0] throw armed, [1] fired count,
+    // [2..7] fired ids in order.
+    const WT = new Int32Array(8);
+    const wtFn = (id, wheel) => {
+        if (WT[0] === 1 && id === 1) {
+            WT[0] = 0;
+            wheel.schedule(4, 0); // delay-0 reschedule during the failed drain
+            if (BREAK_WHEEL_THROW) throw new Error(WHEEL_THROW_BREAK_MSG); // the arm: transient per op
+            throw WHEEL_THROW_SENTINEL;
+        }
+        const n = WT[1];
+        if (n < 6) WT[2 + n] = id;
+        WT[1] = n + 1;
+    };
+    const wtIsArm = (e) => BREAK_WHEEL_THROW && e instanceof Error && e.message === WHEEL_THROW_BREAK_MSG;
+    const wtFail = (lane, wheel) => {
+        throw new RangeError('[torture] ' + lane + ': after a throw on id 1 (+ schedule(4, 0)) the re-drain fired ' +
+            Array.from(WT.subarray(2, 2 + Math.min(WT[1], 6))).join(',') + ' (count ' + WT[1] + ') with size ' +
+            wheel.size + ' -- expected 2,3,4 and size 0 (the un-fired remainder must be restored at the front)');
+    };
+    const twt = new TimerWheel(16, 8, 16);
+    const twtStep = () => {
+        twt.schedule(1, 0);
+        twt.schedule(2, 0);
+        twt.schedule(3, 0);
+        WT[0] = 1;
+        WT[1] = 0;
+        try {
+            twt.drainDue(wtFn);
+        } catch (e) {
+            if (e !== WHEEL_THROW_SENTINEL && !wtIsArm(e)) throw e;
+        }
+        WT[0] = 0;
+        twt.drainDue(wtFn);
+        if (WT[1] !== 3 || WT[2] !== 2 || WT[3] !== 3 || WT[4] !== 4 || twt.size !== 0) wtFail('TimerWheel throw', twt);
+        twt.advance(1);
+    };
+    const twtAllocRes = allocLane('TimerWheel throw', twtStep, 20000);
+
     // HierarchicalTimerWheel hot path: a bounded resident cascading wheel churned in a
     // rolling drain that CROSSES LEVEL WRAPS (so the measured window includes cascade
     // ticks). HTW_W timers are primed spread across level 0 + level 1; each step drains
@@ -644,6 +705,27 @@ async function main() {
     };
     const htwAllocRes = allocLane('HierarchicalTimerWheel', htwStep, 100000);
     const htwNoop = () => {};
+
+    // HierarchicalTimerWheel throw lane (SPEC-B8 T7): the TimerWheel throw step on an HTW (the
+    // catch sits beside the engine's finally; the restore must run before _busy resets).
+    const htwt = new HierarchicalTimerWheel(16, 16);
+    const htwtStep = () => {
+        htwt.schedule(1, 0);
+        htwt.schedule(2, 0);
+        htwt.schedule(3, 0);
+        WT[0] = 1;
+        WT[1] = 0;
+        try {
+            htwt.drainDue(wtFn);
+        } catch (e) {
+            if (e !== WHEEL_THROW_SENTINEL && !wtIsArm(e)) throw e;
+        }
+        WT[0] = 0;
+        htwt.drainDue(wtFn);
+        if (WT[1] !== 3 || WT[2] !== 2 || WT[3] !== 3 || WT[4] !== 4 || htwt.size !== 0) wtFail('HierarchicalTimerWheel throw', htwt);
+        htwt.advance(1);
+    };
+    const htwtAllocRes = allocLane('HierarchicalTimerWheel throw', htwtStep, 20000);
 
     // RingLog hot path: a bounded resident log at STEADY FULL state -- each step pushes
     // one scrambled value (which overwrites the oldest and returns it) then reads the
@@ -990,6 +1072,29 @@ async function main() {
     };
     const ctwAllocRes = allocLane('CoarseTimerWheel', ctwStep, 100000);
     const ctwNoop = () => {};
+
+    // CoarseTimerWheel throw lane (SPEC-B8 T7): the same step on a CTW, where the throw lands in
+    // _drainBucket (the level-0 bucket at delay 0); the step takes the
+    // live-prepend branch, where schedule(4, 0) has already set the bucket bit, so this lane does not gate
+    // the restore's own bit-set; WheelDrainThrow T1/T7/T8/T9/FUZZ do (mutant ctw-nobit).
+    const ctwt = new CoarseTimerWheel(16, 16);
+    const ctwtStep = () => {
+        ctwt.schedule(1, 0);
+        ctwt.schedule(2, 0);
+        ctwt.schedule(3, 0);
+        WT[0] = 1;
+        WT[1] = 0;
+        try {
+            ctwt.drainDue(wtFn);
+        } catch (e) {
+            if (e !== WHEEL_THROW_SENTINEL && !wtIsArm(e)) throw e;
+        }
+        WT[0] = 0;
+        ctwt.drainDue(wtFn);
+        if (WT[1] !== 3 || WT[2] !== 2 || WT[3] !== 3 || WT[4] !== 4 || ctwt.size !== 0) wtFail('CoarseTimerWheel throw', ctwt);
+        ctwt.advance(1);
+    };
+    const ctwtAllocRes = allocLane('CoarseTimerWheel throw', ctwtStep, 20000);
 
     // WindowFold hot path: a bounded resident sliding window (DABA-Lite) churned by push + evict +
     // query each step. WF_W values are primed (< cap so never full); each step pushes one value,
@@ -1654,14 +1759,15 @@ async function main() {
     // ---- verdict + GATE line ----------------------------------------------
     // SPEC-B6a T5: 30 + 11 BitSet B6a lanes (3 relations + 4 counts + 4 reverse-cursor lanes).
     // SPEC-B1 T5: + 2 CuckooMap clear lanes (the common branch + the forced wrap) = 43.
-    let lanesOk = LANES.length === 43;
+    // SPEC-B8 T7: + 3 wheel throw lanes (TimerWheel / HierarchicalTimerWheel / CoarseTimerWheel throw) = 46.
+    let lanesOk = LANES.length === 46;
     let laneGate = '';
     for (let li = 0; li < LANES.length; li++) {
         const l = LANES[li];
         if (!l.ok) lanesOk = false;
         laneGate += (li === 0 ? '' : ' ') + (l.bytes === null ? 'null' : l.bytes) + ' B/op (' + l.name + ')';
     }
-    if (LANES.length !== 43) console.error('  alloc lane count ' + LANES.length + ' (expected 43)');
+    if (LANES.length !== 46) console.error('  alloc lane count ' + LANES.length + ' (expected 46)');
     // Coverage floor pinned to the closed form: measureAllocs calls each step warmup (= iterations)
     // + 8 batches x iterations = 9 x iters times; checks per step: 7 relation / count lanes x 1
     // (iters 2000), prevSet 2^16 walk 2, lastSet 2^16 widths 1, 2^20+1 3, 2^21 2 (iters 100000).

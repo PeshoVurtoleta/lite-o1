@@ -38,6 +38,12 @@
  *     CuckooMap clear lanes ONLY ('CuckooMap clear' = the epoch bump, 'CuckooMap clear wrap' =
  *     the forced wrap refill): non-zero exit, no "| ok (", and stderr names BOTH lanes on their
  *     own alloc line -- proof that each lane's 0-B/op gate can fail.
+ *   - ARMED wheel-throw (`=wheel-throw`, SPEC-B8 T7): the three wheel throw lanes ('TimerWheel
+ *     throw', 'HierarchicalTimerWheel throw', 'CoarseTimerWheel throw') throw a FRESH Error per
+ *     op instead of the hoisted sentinel -- a TRANSIENT allocation. Non-zero exit, no "| ok (",
+ *     one "scav <Wheel> throw <n> minor GCs" line per wheel on stderr (and no other lane's), while
+ *     the GATE line still shows all three lanes at 0 B/op: the measureAllocs retained-only trap,
+ *     shown on purpose -- only the scavenge-count lane can see a thrown-and-dropped Error.
  *
  * A suite that always fails is as useless as one that never does; both arms are
  * required. CONVENTION (mirrors ../LiteLru/test/controls.mjs): this entry prints
@@ -164,6 +170,23 @@ if (process.env.LITE_O1_TORTURE_BREAK === '1') {
     if (/\| ok \(/.test(r.stdout)) fail('LITE_O1_TORTURE_BREAK=cuck-clear printed an "ok" verdict on a failing run');
     if (!/^ {2}alloc \d+ B\/op CuckooMap clear -- allocates on the hot path/m.test(r.stderr)) fail('LITE_O1_TORTURE_BREAK=cuck-clear failed without an "alloc <n> B/op CuckooMap clear -- allocates on the hot path" line on stderr\n' + r.stderr);
     if (!/^ {2}alloc \d+ B\/op CuckooMap clear wrap -- allocates on the hot path/m.test(r.stderr)) fail('LITE_O1_TORTURE_BREAK=cuck-clear failed without an "alloc <n> B/op CuckooMap clear wrap -- allocates on the hot path" line on stderr\n' + r.stderr);
+}
+
+// 10. wheel-throw (SPEC-B8 T7): only the three wheel throw lanes are armed (a fresh Error per op,
+//     transient). The run must exit non-zero, must NOT print an "ok" verdict, must name EACH wheel
+//     on its own scav line (and no other lane), and the GATE must still show the three lanes at
+//     0 B/op with no alloc failure line: the retained-bytes lane is blind to a transient by design.
+{
+    const r = runWith('wheel-throw');
+    if (r.code === 0) fail('LITE_O1_TORTURE_BREAK=wheel-throw still exited 0 -- the wheel throw scavenge lanes are decorative');
+    if (/\| ok \(/.test(r.stdout)) fail('LITE_O1_TORTURE_BREAK=wheel-throw printed an "ok" verdict on a failing run');
+    for (const w of ['TimerWheel', 'HierarchicalTimerWheel', 'CoarseTimerWheel']) {
+        if (!new RegExp('^ {2}scav ' + w + ' throw \\d+ minor GCs', 'm').test(r.stderr)) fail('wheel-throw arm failed without a "scav ' + w + ' throw <n> minor GCs" line on stderr\n' + r.stderr);
+        if (!new RegExp('(^|\\s)0 B/op \\(' + w + ' throw\\)').test(r.stdout)) fail('wheel-throw arm: GATE does not show ' + w + ' throw at 0 B/op (the retained lane must be blind to a transient)\n' + r.stdout);
+    }
+    const other = /^ {2}scav (?!(?:TimerWheel|HierarchicalTimerWheel|CoarseTimerWheel) throw \d)(.+?) \d+ minor GCs in window \d \(windows /m.exec(r.stderr); // gated scavFail lines only (not the REPORTED KNOWN lines)
+    if (other) fail('wheel-throw arm also tripped an unarmed scav lane: ' + other[1] + '\n' + r.stderr);
+    if (/^ {2}alloc /m.test(r.stderr)) fail('wheel-throw arm tripped a retained-bytes alloc lane (a transient must read 0 B/op there)\n' + r.stderr);
 }
 
 process.stdout.write('ok\n');
