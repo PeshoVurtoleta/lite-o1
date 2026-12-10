@@ -484,7 +484,7 @@ export class TimerWheel {
     /** Cancel id. Returns true iff it was scheduled; a bad / absent id returns false. Never throws. */
     cancel(id: number): boolean;
 
-    /** Fire + remove every timer in the due slot (slot[now & MASK]), calling fn(id, wheel) per timer. */
+    /** Fire + remove every timer in the due slot (slot[now & MASK]), calling fn(id, wheel) per timer. If fn throws, the error propagates unchanged, that timer counts as fired, and the not-yet-reached due timers are restored at the front of the due list for the next drainDue (advance() throws [lite-o1] until then). A nested drainDue that finds a timer due while the outer drain still has un-fired timers throws a [lite-o1] RangeError; with nothing due it is a no-op. */
     drainDue(fn: (id: number, wheel: TimerWheel) => void): void;
 
     /** Advance the tick clock by `ticks` (default 1). Throws [lite-o1] if a slot left behind is undrained (drain-before-advance) or the 2^53 tick ceiling is reached. */
@@ -514,7 +514,10 @@ export class TimerWheel {
  * byte-identical no-op; drain-before-advance -- advance() throws if a level-0 slot left
  * behind is undrained, and a re-entrant advance() (nested, or from inside a drainDue
  * callback) throws. Re-entrant schedule / cancel / clear from inside a fired callback are
- * legal. has / cancel never throw (a bad / absent id is absent / false).
+ * legal. A throwing drainDue callback propagates unchanged, counts as fired, and the
+ * not-yet-reached due timers are restored at the front of their list (the next drainDue
+ * fires them; advance() refuses until then); a nested drainDue that finds a timer due while
+ * the outer drain still has un-fired timers throws a [lite-o1] RangeError. has / cancel never throw (a bad / absent id is absent / false).
  */
 export class HierarchicalTimerWheel {
     /**
@@ -547,7 +550,7 @@ export class HierarchicalTimerWheel {
     /** Cancel id. Returns true iff it was scheduled; a bad / absent id returns false. Never throws. */
     cancel(id: number): boolean;
 
-    /** Fire + remove every timer in the level-0 due list (slot[now & 0xFF]), calling fn(id, wheel) per timer. */
+    /** Fire + remove every timer in the level-0 due list (slot[now & 0xFF]), calling fn(id, wheel) per timer. If fn throws, the error propagates unchanged, that timer counts as fired, and the not-yet-reached timers are restored at the front of the level-0 list for the next drainDue (advance() throws [lite-o1] until then). A nested drainDue that finds a timer due while the outer drain still has un-fired timers throws a [lite-o1] RangeError; with nothing due it is a no-op. */
     drainDue(fn: (id: number, wheel: HierarchicalTimerWheel) => void): void;
 
     /** Advance the tick clock by `ticks` (default 1), cascading coarse levels down on a wrap. Throws [lite-o1] if a level-0 slot left behind is undrained (drain-before-advance), the 2^53 tick ceiling is reached, or it is called re-entrantly (nested / in-flight drain). */
@@ -937,7 +940,7 @@ export class CoarseTimerWheel {
     /** The applied (rounded) fire tick for a scheduled id, or -1 for an absent / bad id. O(1). Never throws. */
     fireTimeOf(id: number): number;
 
-    /** Fire + remove every timer due at the current tick, finest-first across levels, calling fn(id, wheel) per timer in FIFO order. */
+    /** Fire + remove every timer due at the current tick, finest-first across levels, calling fn(id, wheel) per timer in FIFO order. If fn throws, the error propagates unchanged, that timer counts as fired, and the not-yet-reached due timers are restored at the front of their own bucket (bit re-set) for the next drainDue (advance() throws [lite-o1] until then); a restored coarse remainder fires after a new level-0 timer of the same tick. A nested drainDue that finds a timer due (including a coarser bucket the outer drain has not reached) while the bucket being fired still has un-fired timers throws a [lite-o1] RangeError; from that bucket's last callback it drains normally. */
     drainDue(fn: (id: number, wheel: CoarseTimerWheel) => void): void;
 
     /** Advance the tick clock by `ticks` (default 1). Worst-case O(1) for any k. Throws [lite-o1] if a due bucket in [now, now+ticks) is undrained (drain-before-advance), the 2^53 tick ceiling is reached, or it is called re-entrantly (nested / in-flight drain). */

@@ -64,7 +64,9 @@ the emptied source is detached (head/tail -> NIL) up front and the walk always
 terminates. This is TimerWheel's DRAIN-BEFORE-ADVANCE extended to DRAIN-BEFORE-CASCADE:
 because a rotation is fully drained (each level-0 slot left behind must be empty, or
 `advance()` throws) before the wrap that cascades the next level down, a cascade never
-buries an un-fired due timer.
+buries an un-fired due timer. (A throwing `drainDue` callback leaves its un-fired due
+timers restored in the level-0 list and `advance()` still refuses; ADR 0014, "Amendment
+1.13.3".)
 
 **Fail closed on out-of-range: `delay < 0 || delay >= 2^26` throws a `[lite-o1]`
 `RangeError`, as a byte-identical no-op.** The guard (typeof-first, so a Symbol / BigInt
@@ -77,12 +79,16 @@ integer-exact -- the MonoDeque saturating-counter lesson).
 **Re-entrancy: schedule / cancel (incl. self) / clear inside a fired `drainDue` callback
 are LEGAL; a re-entrant `advance()` THROWS `[lite-o1]`.** A single `_busy` flag guards
 the whole drain + cascade + advance region and is restored in `finally` (save/restore, so
-a nested drain does not prematurely clear an outer one). `drainDue` uses TimerWheel's
+a nested drain does not prematurely clear an outer one; since 1.13.3 a throwing callback
+restores the un-fired level-0 remainder at the front of its list before `_busy` resets, and
+a nested `drainDue` that finds a timer due while the outer drain has un-fired timers throws -- see ADR 0014,
+"Amendment 1.13.3"). `drainDue` uses TimerWheel's
 snapshot mechanism (move the due list into the reserved DRAINING identity, relabel each
 node, then head-drain -- robust to a re-entrant cancel of any pending node; a
 (re)scheduled timer lands in the now-empty real slot and DEFERS to a later drain). A
 re-entrant `advance()` (nested, or from inside a callback) would strand the un-fired due
-timers, so it is fail-closed. `advance(1)` (the contract idiom -- drain then advance one)
+timers, so it is fail-closed (a throw inside a callback is covered by the ADR 0014
+"Amendment 1.13.3": the catch restores the level-0 list). `advance(1)` (the contract idiom -- drain then advance one)
 is a byte-identical no-op on the undrained throw (the emptiness check precedes every
 mutation); `advance(k)` commits the drained prefix (the wheel stays a valid
 representation at each intermediate `now`).

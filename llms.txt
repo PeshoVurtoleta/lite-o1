@@ -642,7 +642,17 @@ zero allocation):
                             inside fn are supported (the due list is moved into a reserved
                             DRAINING identity at entry, then head-drained); re-entrant
                             ADVANCE throws (see advance). fn is user code -- the one
-                            documented alloc exception.
+                            documented alloc exception. THROW CONTRACT: if fn throws, the
+                            error propagates unchanged, that timer counts as fired, and the
+                            not-yet-reached due timers are re-linked at the FRONT of the due
+                            list so the next drainDue fires them; advance() throws [lite-o1]
+                            until they are drained; size stays exact. A NESTED drainDue throws
+                            a [lite-o1] RangeError ("drainDue() while an earlier drain is
+                            unfinished") ONLY when it finds a timer due while the outer drain
+                            still has un-fired timers (e.g. schedule(id, 0) in fn) -- the
+                            outer remainder is restored when that error leaves the callback;
+                            with nothing due, or from the last pending timer's callback, it
+                            is a no-op / drains normally.
 - advance(ticks = 1) -> this  FAIL-CLOSED drain-before-advance: every slot left behind
                             must be EMPTY (drained), else it throws [lite-o1] as a
                             byte-identical no-op. Also throws if called from INSIDE a drainDue
@@ -722,6 +732,9 @@ allocation):
                             schedule/cancel/clear supported; the due list is moved into the
                             reserved DRAINING identity then head-drained; a re-entrant
                             advance throws). fn is user code -- the one alloc exception.
+                            Throw contract identical to TimerWheel (error propagates, that
+                            timer counts as fired, the rest is restored at the FRONT of the
+                            level-0 list; nested-drain RangeError guard).
 - advance(ticks = 1) -> this  DRAIN-BEFORE-CASCADE: each level-0 slot left behind must be
                             EMPTY or it throws [lite-o1]. On a level-0 wrap (every 256 ticks)
                             the next level's due bucket is CASCADED down (nested for levels
@@ -751,8 +764,8 @@ wearing the cascade spike (see the witness + ADR 0015).
 Id / delay / ticks model: ids integer [0, universe); delay integer [0, 2^26); ticks integer
 [0, 2^32-1]. Every guard is typeof-first so a Symbol / BigInt never reaches the coercing
 `>>>`; messages via String(x). null is not zero. Fail closed on the MUTATORS (schedule /
-advance throw), ABSENT on the QUERIES (has / cancel never throw). Re-entrant advance is the
-one drainDue-callback exception -- it throws [lite-o1] (schedule / cancel / clear stay legal).
+advance throw), ABSENT on the QUERIES (has / cancel never throw). Re-entrant advance is a
+drainDue-callback exception (the nested-drainDue guard is the other) -- it throws [lite-o1] (schedule / cancel / clear stay legal).
 
 ## CoarseTimerWheel
 
@@ -806,6 +819,15 @@ allocation):
                             DRAINING identity then head-drained; a re-entrant (re)schedule
                             DEFERS to a later drain; re-entrant cancel/clear supported; a
                             re-entrant advance throws). fn is user code -- the one alloc exception.
+                            Throw contract: error propagates, that timer counts as fired, the
+                            not-yet-reached due timers are restored at the FRONT of their own
+                            bucket (bucket bit re-set) and fire on the next drainDue; "first"
+                            = first in its OWN due list, so a restored coarse remainder fires
+                            after a new level-0 timer of the same tick (finest-first
+                            unchanged). Nested-drain RangeError guard as TimerWheel, except that at a
+                            multi-level tick a nested drainDue also throws for a coarser due
+                            bucket the outer drain has not reached while the bucket being fired
+                            still has un-fired timers (no new schedule needed).
 - advance(ticks = 1) -> this  DRAIN-BEFORE-ADVANCE, worst-case O(1) for ANY k (no per-tick
                             loop, no cascade): validates via the bitmap that no due timer lies
                             in [now, now+ticks) (peekNext empty or >= now+ticks) else throws
@@ -830,7 +852,7 @@ Id / delay / ticks model: ids integer [0, universe); delay integer [0, MAX_DELAY
 [0, 2^32-1]. Every guard is typeof-first so a Symbol / BigInt never reaches the coercing `>>>`;
 messages via String(x). null is not zero. Fail closed on the MUTATORS (schedule / advance throw),
 ABSENT on the QUERIES (has / cancel / peekNext / fireTimeOf never throw). Re-entrant advance is
-the one drainDue-callback exception -- it throws [lite-o1] (schedule / cancel / clear stay legal).
+a drainDue-callback exception (the nested-drainDue guard is the other) -- it throws [lite-o1] (schedule / cancel / clear stay legal).
 
 ## RingLog
 
@@ -1571,10 +1593,10 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 
 ## Scripts
 
-- npm test           -- 1108 node:test cases (contract + boundary + differential fuzz).
+- npm test           -- 1144 node:test cases (contract + boundary + differential fuzz).
 - npm run test:types -- tsc --noEmit against O1.d.ts.
 - npm run torture    -- lite-leak + lite-gc-profiler: 0 B/op, 0 major GC, leak-free, plus a
-                        scavenge-count lane (max of two windows <= 2 minor GCs; 43 lanes; WindowFoldMinFracPre
+                        scavenge-count lane (max of two windows <= 2 minor GCs; 46 lanes; WindowFoldMinFracPre
                         gated; WindowFoldMinFrac REPORTED, KNOWN CALL-BOUNDARY). maxPauseMs is REPORTED, not gated.
 - npm run torture:controls -- control arms: each torture gate is proven able to fail.
 - npm run torture:d8 -- pointer-compressed d8 scavenge lane (D8 SKIP, exit 0, without one).

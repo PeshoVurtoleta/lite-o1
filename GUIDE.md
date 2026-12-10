@@ -463,7 +463,9 @@ hierarchical one) over private `Uint32Array` id columns + a STATIC per-slot FIFO
 removes it, `drainDue(fn)` fires the slot due now, `advance(ticks)` steps the monotone
 clock -- schedule / cancel / advance(1) all WORST-CASE O(1), drainDue O(due). The
 standalone primitive behind O(1) timer scheduling; the drain-before-advance contract is
-what removes the amortized asterisk (no cursor, no O(gap) worst case).
+what removes the amortized asterisk (no cursor, no O(gap) worst case). If a `drainDue`
+callback throws, the error propagates unchanged and the not-yet-reached due timers are
+restored, so the next `drainDue` fires them (`advance` refuses until then).
 
 **Reach for it when:**
 
@@ -1176,7 +1178,8 @@ export class ExpiryTimers {
         this._errors = null;
         this._onDue = (id) => {
             const fire = this._fire[id];
-            // A throw inside drainDue would leave due timers unfired: collect, rethrow after.
+            // Keep user code out of drainDue: a throw propagates and the wheel restores the
+            // remaining due timers for the next drain; here we collect and rethrow after the drain.
             try {
                 if (fire === undefined) throw new Error('ExpiryTimers: unclaimed id fired: ' + id);
                 fire();
@@ -1393,9 +1396,14 @@ The rules (each one is a bug an obvious version has):
   delay 0 because they never arm inside a tick.
 - **`batch()` around the drain.** Everything due on one tick expires before any effect
   runs, so no effect sees half a tick. It also keeps your code out of `drainDue`, where a
-  throw is expensive: the wheel stops at the callback that threw and the rest of that
-  tick's timers are not fired (`TimerWheel` then also refuses `advance` while they are
-  pending).
+  throw is awkward: the error propagates unchanged and that timer counts as fired, and the
+  due timers not yet reached are restored at the front of their list, so the next `drainDue`
+  fires them (the wheel refuses `advance`, throwing `[lite-o1]`, until they are drained;
+  `size` stays exact). A `drainDue` called from inside a callback throws a `RangeError`
+  when it finds a timer due while the outer drain still has un-fired ones (for example
+  `schedule(id, 0)` in the callback, or on a `CoarseTimerWheel` a coarser bucket due at the
+  same tick, while the bucket being fired still has un-fired timers -- from that bucket's
+  last callback the coarser bucket drains normally); with nothing due it is a no-op.
   Inside `batch()` an effect runs after the drain, so one that throws surfaces from
   `batch()` with every due timer already fired. `drain` gives the same guarantee to a
   `stop()` that throws (an `onCleanup` handler): it collects the error, finishes the drain,

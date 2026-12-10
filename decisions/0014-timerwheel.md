@@ -136,10 +136,12 @@ different-slot `drainDue` clobbering the single shared DRAINING head) STRANDING 
 (`_slotOf === slots` forever, invisible to every future emptiness check). So `advance()`
 checks the DRAINING head first and throws `[lite-o1]` a byte-identical no-op when a drain
 is in flight (`_sHead[slots]` is a live draining-labeled node). This is O(1) and closes the
-whole composition: `now` can only move via `advance()`, and a nested SAME-slot `drainDue`
-is a safe no-op (the real slot is already empty), so once `advance()` is gated the nested
-different-slot clobber can never arise. schedule / cancel / clear stay supported inside a
-callback; only advance is fail-closed mid-drain (matching the fail-closed-on-every-
+whole composition: `now` can only move via `advance()`, and a nested `drainDue` is either a
+no-op (nothing due), drains normally (called from the last pending timer's callback), or,
+when it finds a timer due while the outer drain still has un-fired timers, is rejected by
+the nested-drain guard (see "Amendment 1.13.3"), so once `advance()` is gated
+the nested different-slot clobber can never arise. schedule / cancel / clear stay supported inside a
+callback; only advance (and, since 1.13.3, the nested-drain guard) is fail-closed mid-drain (matching the fail-closed-on-every-
 unverified-state law -- advancing over pending timers is unverified).
 
 **A LEAN surface; idempotent schedule.** The surface is `schedule`, `cancel`,
@@ -218,3 +220,28 @@ op is worst-case O(1), so the flat line is the whole claim.
   slot columns. The O(slots) slot space is the honest bounded-delay-range co-headline
   (a documented ceiling): the wheel wins over a heap precisely when the delay horizon is
   small enough that this space is cheap.
+
+## Amendment 1.13.3 (B8, 2026-12-10) -- drainDue throw contract and nested-drain guard
+
+Applies to TimerWheel, HierarchicalTimerWheel and CoarseTimerWheel (see ADR 0015 and 0022).
+
+- **Throw contract.** If a `drainDue` callback throws, the error propagates unchanged
+  (same identity). The throwing timer was removed before `fn` ran, so it counts as fired.
+  The due timers the drain had not reached are re-linked at the FRONT of their real due
+  list (ahead of any delay-0 schedule made during the failed drain; CoarseTimerWheel also
+  re-sets the bucket bit) and relabeled, so the next `drainDue` fires them. `advance()`
+  refuses (`[lite-o1]`) until they are drained, through the existing undrained check.
+  `size` stays exact; cancel / clear / has behave as before. Previously the rest of that
+  drain's due timers were left stranded.
+- **Nested-drain guard.** A `drainDue` called from inside a callback throws a
+  `RangeError` `[lite-o1] <Class> drainDue() while an earlier drain is unfinished; ...`
+  ONLY when it finds a timer due while the outer drain still has un-fired timers (a new
+  timer became due, for example `schedule(id, 0)` in the callback; on CoarseTimerWheel also
+  a coarser bucket due at the same tick that the outer drain has not reached, while the bucket being fired still has un-fired
+  timers -- from that bucket's last callback the coarser bucket drains normally); the outer
+  remainder is then restored by the outer catch (when that error leaves the callback). A
+  nested `drainDue` that finds nothing due is a no-op, and one from the last pending timer's
+  callback drains normally. This supersedes
+  the earlier nested-drain wording above and the "one re-entrant exception" wording at the
+  head of the re-entrancy and mid-drain-advance decisions: the nested-drain guard is a
+  second exception.

@@ -4,6 +4,49 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `TimerWheel`, `HierarchicalTimerWheel`, `CoarseTimerWheel`: `drainDue(fn)` throw contract. When a callback
+  throws, the error propagates unchanged (same identity), the throwing timer counts as fired, and the due timers
+  the drain had not reached yet are restored, in front, so the next `drainDue` fires them; nothing stays stranded
+  and `size` stays exact (1000 throw / recover cycles leave `size === 0`). Until that re-drain, `advance()` throws
+  `[lite-o1]` (the restored timers are still due). Previously the rest of that drain's due timers were left unfired.
+  `CoarseTimerWheel`: "first" means first in its own due list -- a restored coarse remainder fires after a new
+  level-0 timer of the same tick (finest-first, unchanged).
+- Nested-drain guard, all three wheels: a `drainDue` called from inside a `drainDue` callback throws `RangeError`
+  (`[lite-o1] <Wheel> drainDue() while an earlier drain is unfinished`) when it finds a timer due while the outer
+  drain still has un-fired timers (e.g. `schedule(id, 0)` in any callback but the last; on `CoarseTimerWheel` also a
+  coarser bucket due at the same tick that the outer drain has not reached, while the bucket being fired still has un-fired timers -- from that bucket's last callback the coarser bucket drains normally); when that error leaves the callback,
+  the outer drain's remainder is restored, so the next `drainDue` fires it plus the new timer. A nested `drainDue`
+  that finds nothing due is a no-op, and one called from the last pending timer's callback drains normally.
+
+### Changed
+
+- Bytecode budget (`test/budget/limits.json`): `TimerWheel.drainDue` 235 -> 322, `HierarchicalTimerWheel.drainDue`
+  277 -> 364, `CoarseTimerWheel._drainBucket` 253 -> 340. Reason: the entry guard and the try / catch restore.
+  All three stay below 460; the hot inlining edges are kept (same edges before and after on all three drivers).
+  Every other method's budget is unchanged. `npm run budget`: 21 / 21 members within, 0 over, 43 / 43 controls
+  held (each limit minus 1 reads OVER, so every limit equals the measured length).
+- No speed claim: the drainDue cost of the guard and the try / catch is not measured in a quiet window
+  (statistical; witness / test:perf pending).
+- Docs (README, GUIDE, llms.txt, O1.d.ts, ADR 0014 amendment, ADR 0015, ADR 0022): the throw contract and the
+  nested-drain guard; the earlier statements that a throw abandons the rest of the drain are corrected.
+
+### Tests
+
+- New `test/WheelDrainThrow.test.js`: 31 tests (10 per wheel: throw on first / last, delay-0 reschedule, clear +
+  repopulate, nested drain, nested no-op, retention (1000 cycles), a seeded fuzz with throws over 200 seeds x 300
+  ops, a no-throw parity digest against the pre-change golden; plus the CoarseTimerWheel cross-level case).
+- +5 wheel tests (`TimerWheel.test.js` +1, `HierarchicalTimerWheel.test.js` +2, `CoarseTimerWheel.test.js` +2):
+  clear() + refill inside a drain callback, throwing and non-throwing. `npm test`: 1144 / 1144 pass, 0 fail.
+- `npm run torture`: 43 -> 46 lanes, all 0 B/op (new: 'TimerWheel throw', 'HierarchicalTimerWheel throw',
+  'CoarseTimerWheel throw'; scavenge lanes 0, 0 minor GCs per window of 200000 calls each); leak size 0/0,
+  findings 0, gc major 0.
+- `npm run torture:controls`: new wheel-throw arm (`LITE_O1_TORTURE_BREAK=wheel-throw`, a fresh Error per op in
+  the three throw lanes) must fail the gate; controls print `ok`.
+
 ## [1.13.2] - 2026-12-09
 
 Patch: `CuckooMap.clear()` is an epoch bump (O(1), with one O(capacity) refill per 65535 clears; engine commits 81be17b

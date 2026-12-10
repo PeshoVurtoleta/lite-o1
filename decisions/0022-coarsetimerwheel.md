@@ -89,6 +89,9 @@ That is a new concession -- every prior member is exact -- so it is a docs HEADL
    BEFORE-ADVANCE holds: `advance` over an undrained DUE bucket throws, advancing mid-drain
    throws, and drain is SNAPSHOT (a reschedule inside a callback defers to a later service).
    A cross-level tie (a fine and a coarse timer both due this tick) fires FINEST-FIRST.
+   Throw contract (ADR 0014, "Amendment 1.13.3"): a throwing callback restores the un-fired
+   remainder at the front of its own bucket (bit re-set); "first" means first in its OWN due
+   list, so a restored coarse remainder fires after a new level-0 timer of the same tick.
    schedule with a bad id/delay, a delay >= MAX_DELAY (62 x 2^24), or a NEW id past capacity throws `[lite-o1]`
    (typeof guard FIRST, byte-identical no-op, thrown before any store is touched); cancel / has
    / drainDue / peekNext / fireTimeOf on an absent/bad id are safe.
@@ -110,7 +113,7 @@ Flat pointer-free SoA over Uint32Array columns sized to capacity: `_dense` / `_s
 (Float64Array, the rounded absolute fire tick, integer-exact to 2^53, read only by
 `fireTimeOf` and the drain due-check -- NOT on the schedule hot body). `_head` / `_tail`
 (576-entry bucket endpoints) + `_bits` (Uint32Array(18) bitmap). Scalars: `now`, `size`,
-`_busy` (mid-drain guard). Module consts COARSEWHEEL_LEVELS = 9, COARSEWHEEL_BUCKETS = 64,
+`_busy` (mid-drain guard; a throw restores the drain remainder, ADR 0014 "Amendment 1.13.3"). Module consts COARSEWHEEL_LEVELS = 9, COARSEWHEEL_BUCKETS = 64,
 COARSEWHEEL_MAX_DELAY = 62 x 2^24 (0x3E000000), COARSEWHEEL_MAX_TICK = 2^53 -- every bucket / level / id index
 stays < 2^31 (SMI-safe), the TimerWheel `slots` / SparseTable `MAX_LEN` precedent.
 
