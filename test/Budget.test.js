@@ -10,10 +10,19 @@
  *   gateVerdict -- a gated name with 2 matches is NO-VERDICT, never PASS
  *   revertHolds -- EVERY gated fn must read OVER, not any
  *   mutantHolds -- the MUTATED fn's own line must read OVER
+ *
+ * The S-1 o1-stamp section at the end DOES spawn run.mjs and write files, but only inside a
+ * temp tree: a synthetic one-class O1.js, its limits.json and a stub bytecode-budget (node
+ * script), so it runs on any node and never reads or pins the live O1.js stamp.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, copyFileSync, chmodSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as V from './budget/verdict.mjs';
 
 const ROOT = new URL('../', import.meta.url);
@@ -440,7 +449,12 @@ test('drivers import ONLY their member via LITE_O1_BUDGET_SRC; ASCII-only; budge
         assert.match(t, /process\.env\.LITE_O1_BUDGET_SRC \?\? new URL\('\.\.\/\.\.\/O1\.js', import\.meta\.url\)\.href/, m);
         const imports = [...t.matchAll(/const \{([^}]*)\} = await import\(/g)].map((x) => x[1].trim());
         assert.deepEqual(imports, [m], m + ' destructures only itself');
-        assert.equal(count(t, 'import'), 2, m + ': one dynamic import, nothing else'); // `import(` + `import.meta`
+        // the two intended forms, each exactly once; prose mentioning "import" in a comment is fine
+        assert.equal(count(t, 'await import(SRC)'), 1, m + ': one dynamic import');
+        assert.equal(count(t, 'import('), 1, m + ': no other dynamic import');
+        assert.equal(count(t, 'import.meta.url'), 1, m + ': one import.meta.url (the default SRC)');
+        assert.equal(count(t, 'import.meta'), 1, m + ': no other import.meta');
+        assert.doesNotMatch(t, /^\s*import[\s{*'"]/m, m + ': no static import');
     }
     const ascii = (u) => {
         const b = readFileSync(u);
@@ -454,4 +468,115 @@ test('drivers import ONLY their member via LITE_O1_BUDGET_SRC; ASCII-only; budge
     assert.equal(pkg.scripts.budget, 'node test/budget/run.mjs');
     assert.ok(!pkg.scripts.verify.includes('budget'), 'budget is not in verify');
     assert.equal(pkg.dependencies, undefined);
+});
+
+// ---- S-1 o1 stamp (maintainer ruling 2026-12-11): run.mjs against a temp tree -------------
+// Synthetic O1.js + limits.json + a stub bytecode-budget (Alpha.add = 10, Alpha.has = 5 bytes;
+// +1 on every fn when the C1 mutant env is set; --node-version v0.0.0 -> exit 2). The stub makes
+// the gate, C1, C2 and C3 behave like the real tool, so only the stamp decides these verdicts.
+// leading line: insertMutant anchors on '\nexport class X {\n' (a class at offset 0 refuses C1)
+const STUB_O1 = '// synthetic O1.js\nexport class Alpha {\n    add(x) {\n        return x;\n    }\n    has(x) {\n        return x === 1;\n    }\n}\n';
+const STUB_SHA = createHash('sha256').update(STUB_O1).digest('hex').slice(0, 8);
+const BAD_SHA = STUB_SHA === '0badf00d' ? 'deadbeef' : '0badf00d';
+const STUB_TOOL = [
+    'const LEN = { add: 10, has: 5 };',
+    'const a = process.argv.slice(2);',
+    'const at = (k) => { const i = a.indexOf(k); return i < 0 ? null : a[i + 1]; };',
+    'const bump = process.env.LITE_O1_BUDGET_SRC !== undefined ? 1 : 0;',
+    'let out = \'\';',
+    'if (at(\'--fn\') !== null) {',
+    '    for (const fn of at(\'--fn\').split(\',\')) out += \'  \' + fn + \': 1 match(es): \' + (LEN[fn] + bump) + \'\\n  \' + fn + \': REPORTED -- 1 match(es), not gated\\n\';',
+    '    process.stdout.write(out + \'\\nVERDICT REPORTED\\n\');',
+    '} else if (at(\'--node-version\') !== \'v26.8.2\') {',
+    '    process.stdout.write(\'  add: NO-VERDICT -- node version mismatch\\nVERDICT NO-VERDICT\\n\');',
+    '    process.exitCode = 2;',
+    '} else {',
+    '    let over = false;',
+    '    for (const p of at(\'--max\').split(\',\')) {',
+    '        const [fn, m] = p.split(\'=\');',
+    '        const len = LEN[fn] + bump;',
+    '        out += \'  \' + fn + \': 1 match(es): \' + len + \'\\n\';',
+    '        if (len > Number(m)) { over = true; out += \'  \' + fn + \': OVER -- length(s) \' + len + \' > max \' + m + \'\\n\'; }',
+    '        else out += \'  \' + fn + \': WITHIN -- every length <= max \' + m + \'\\n\';',
+    '    }',
+    '    process.stdout.write(out + \'\\nVERDICT \' + (over ? \'OVER\' : \'WITHIN\') + \'\\n\');',
+    '    process.exitCode = over ? 1 : 0;',
+    '}',
+    '',
+].join('\n');
+
+/** A temp budget tree; `o1` is the limits.json stamp (omit the key with `undefined`). */
+function budgetTree(o1) {
+    const dir = mkdtempSync(join(tmpdir(), 'lite-o1-s1-'));
+    const bud = join(dir, 'test', 'budget');
+    mkdirSync(bud, { recursive: true });
+    mkdirSync(join(dir, 'node_modules', '.bin'), { recursive: true });
+    writeFileSync(join(dir, 'O1.js'), STUB_O1);
+    copyFileSync(fileURLToPath(new URL('test/budget/run.mjs', ROOT)), join(bud, 'run.mjs'));
+    copyFileSync(fileURLToPath(new URL('test/budget/verdict.mjs', ROOT)), join(bud, 'verdict.mjs'));
+    writeFileSync(join(bud, 'Alpha.mjs'), '// stub driver (the stub tool never runs it)\n');
+    writeFileSync(join(bud, 'limits.json'), JSON.stringify({ node: 'v26.8.2', o1, members: { Alpha: { add: 10, has: 5 } }, dropped: {} }));
+    writeFileSync(join(dir, 'stub.mjs'), STUB_TOOL);
+    const tool = join(dir, 'node_modules', '.bin', 'bytecode-budget');
+    writeFileSync(tool, '#!/bin/sh\nexec "' + process.execPath + '" "' + join(dir, 'stub.mjs') + '" "$@"\n');
+    chmodSync(tool, 0o755);
+    return dir;
+}
+function runBudget(o1, args) {
+    const dir = budgetTree(o1);
+    try {
+        const env = { ...process.env };
+        delete env.LITE_O1_BUDGET_SRC; delete env.NODE_TEST_CONTEXT; delete env.NODE_OPTIONS;
+        const r = spawnSync(process.execPath, [join(dir, 'test', 'budget', 'run.mjs'), ...args],
+            { cwd: dir, env, encoding: 'utf8', timeout: 60000 });
+        return { code: r.status, out: r.stdout, err: r.stderr, lines: (r.stdout + r.stderr).split('\n') };
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+}
+const stampLine = (sev, o1) => '[budget] ' + sev + ' o1 stamp mismatch: limits.json "o1" is ' + o1 +
+    ', live O1.js sha256/8 is ' + STUB_SHA + ' -- confirm the limits (--report), then restamp limits.json "o1" to ' + STUB_SHA;
+
+test('S-1 o1 stamp: --gate-only with a stale stamp FAILS (exit 1) on a green gate and names both values', () => {
+    assert.equal(runBudget(BAD_SHA, ['--gate-only', '--report']).code, 2);
+    const r = runBudget(BAD_SHA, ['--gate-only']);
+    assert.equal(r.code, 1, r.out + r.err);
+    assert.ok(r.lines.includes('GATE SUMMARY members=1 within=1 over=0 no-verdict=0'), 'the gate itself is green');
+    assert.ok(r.err.split('\n').includes(stampLine('FAIL', BAD_SHA)), r.err);
+    assert.match(r.out, /^BUDGET FAIL exit=1 /m);
+    assert.ok(!r.lines.some((l) => l.startsWith('o1 stamp ok')));
+});
+
+test('S-1 o1 stamp: --gate-only with the matching stamp passes with one `o1 stamp ok <sha>` line', () => {
+    const r = runBudget(STUB_SHA, ['--gate-only']);
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.equal(r.lines.filter((l) => l === 'o1 stamp ok ' + STUB_SHA).length, 1);
+    assert.ok(r.lines.includes('CONTROLS skipped (--gate-only)'));
+    assert.match(r.out, /^BUDGET ok exit=0 /m);
+    assert.ok(!r.lines.some((l) => l.includes('o1 stamp mismatch')));
+});
+
+test('S-1 o1 stamp: full run and --report with a stale stamp WARN only (exit unchanged); match -> ok line', () => {
+    const w = runBudget(BAD_SHA, []);
+    assert.equal(w.code, 0, w.out + w.err);
+    assert.ok(w.lines.includes('CONTROLS SUMMARY runs=3 held=3 failed=0'), 'controls ran and held');
+    assert.ok(w.err.split('\n').includes(stampLine('WARN', BAD_SHA)), w.err);
+    assert.match(w.out, /^BUDGET ok exit=0 /m);
+    const ok = runBudget(STUB_SHA, []);
+    assert.equal(ok.code, 0, ok.out + ok.err);
+    assert.equal(ok.lines.filter((l) => l === 'o1 stamp ok ' + STUB_SHA).length, 1);
+    const rep = runBudget(BAD_SHA, ['--report']);
+    assert.equal(rep.code, 0, rep.out + rep.err);
+    assert.ok(rep.err.split('\n').includes(stampLine('WARN', BAD_SHA)), rep.err);
+});
+
+test('S-1 o1 stamp: a missing or malformed "o1" is NO-VERDICT (exit 2) in every mode', () => {
+    for (const o1 of [undefined, null, '', STUB_SHA.toUpperCase().replace(/^[0-9]/, 'A'), STUB_SHA.slice(0, 7), STUB_SHA + '0', 47]) {
+        for (const args of [['--gate-only'], ['--report']]) {
+            const r = runBudget(o1, args);
+            assert.equal(r.code, 2, String(o1) + ' ' + args + ' ' + r.out + r.err);
+            assert.ok(r.err.includes('limits.json "o1" must be 8 lowercase hex'), r.err);
+            assert.match(r.out, /^BUDGET NO-VERDICT$/m);
+        }
+    }
 });

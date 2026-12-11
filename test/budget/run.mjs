@@ -8,7 +8,14 @@
 //
 // Exit: 2 if any member is NO-VERDICT (exit 2, no VERDICT line, exit/word disagreement, spawn
 // failure), else 1 if any member is OVER or any control did not fail as expected, else 0.
+//
+// O1 STAMP (maintainer ruling S-1, 2026-12-11): limits.json "o1" must equal sha256/8 (the first 8
+// hex of the sha256 of the raw bytes) of the O1.js this tool measures. Match -> one
+// `o1 stamp ok <sha>` line. Mismatch -> a `[budget] FAIL|WARN o1 stamp mismatch` line naming both
+// values: FAIL under --gate-only (a green gate exits 1, BUDGET FAIL), WARN on the full run and in
+// --report (exit code unchanged). A missing or malformed "o1" is NO-VERDICT (exit 2) in every mode.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +38,7 @@ for (const a of argv) {
 }
 const REPORT = argv.includes('--report');
 const GATE_ONLY = argv.includes('--gate-only');
+if (REPORT && GATE_ONLY) { console.error('[budget] --report and --gate-only are exclusive'); process.exit(2); }
 
 function fatal(msg) { console.error('[budget] ' + msg); console.log('BUDGET NO-VERDICT'); process.exit(2); }
 // Only the C1 control may point a driver at another O1 build (via its own per-spawn env).
@@ -45,10 +53,21 @@ for (const k of Object.keys(limits)) {
     if (!['node', 'o1', 'members', 'dropped'].includes(k)) fatal('limits.json unknown key ' + k);
 }
 if (typeof limits.node !== 'string' || !/^v\d+\.\d+\.\d+$/.test(limits.node)) fatal('limits.json "node" must be vX.Y.Z');
+if (typeof limits.o1 !== 'string' || !/^[0-9a-f]{8}$/.test(limits.o1)) fatal('limits.json "o1" must be 8 lowercase hex (sha256/8 of O1.js)');
 const members = limits.members;
 if (members === null || typeof members !== 'object' || Array.isArray(members)) fatal('limits.json "members" missing');
-let src;
-try { src = readFileSync(O1, 'utf8'); } catch (e) { fatal('O1.js unreadable: ' + e.message); }
+let srcBuf;
+try { srcBuf = readFileSync(O1); } catch (e) { fatal('O1.js unreadable: ' + e.message); }
+const src = srcBuf.toString('utf8');
+const O1_SHA = createHash('sha256').update(srcBuf).digest('hex').slice(0, 8);
+const STAMP_OK = O1_SHA === limits.o1;
+/** Print the S-1 stamp line; returns whether the stamp matches. `fail` picks FAIL over WARN. */
+function stampCheck(fail) {
+    if (STAMP_OK) { console.log('o1 stamp ok ' + O1_SHA); return true; }
+    console.error('[budget] ' + (fail ? 'FAIL' : 'WARN') + ' o1 stamp mismatch: limits.json "o1" is ' + limits.o1 +
+        ', live O1.js sha256/8 is ' + O1_SHA + ' -- confirm the limits (--report), then restamp limits.json "o1" to ' + O1_SHA);
+    return false;
+}
 const exported = [...src.matchAll(/^export class (\w+)/gm)].map((m) => m[1]);
 const names = Object.keys(members);
 if (exported.length === 0 || names.length !== exported.length || !exported.every((n) => names.includes(n))) {
@@ -71,6 +90,9 @@ function runTool(args, env) {
         const finish = (code) => { if (!done) { done = true; clearTimeout(timer); resolve({ code, out, err }); } };
         let child;
         try {
+            // detached: own process group, so the timeout can SIGKILL the tool AND its node runs (-pid).
+            // Ctrl-C: one probe (2026-12-11, SIGINT to the runner's group, 4 tool runs in flight) left no
+            // bytecode-budget process 1 s later.
             child = spawn(TOOL, args, { cwd: ROOT, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
         } catch (e) { resolve({ code: null, out: '', err: String(e) }); return; }
         const timer = setTimeout(() => { err += '\n[budget] timeout'; try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } finish(null); }, TIMEOUT_MS);
@@ -111,6 +133,7 @@ if (REPORT) {
             fns.map((fn) => fn + '=' + v.lengths[fn] + '(' + v.matches[fn] + 'm)').join(','));
         if (!v.ok) { bad++; for (const l of fnLines(r.out)) console.log('    ' + l.trim()); if (r.err) console.log('    stderr: ' + r.err.trim().split('\n').slice(-3).join(' | ')); }
     }
+    stampCheck(false);
     console.log('REPORT SUMMARY members=' + res.length + ' ok=' + (res.length - bad) + ' no-verdict=' + bad +
         ' node=' + process.version + ' wall=' + ((Date.now() - t0) / 1000).toFixed(1) + 's');
     process.exit(bad === 0 ? 0 : 2);
@@ -184,7 +207,9 @@ if (GATE_ONLY) {
         ' failed=' + held.filter((h) => h !== true).length);
 }
 
-const code = runnerExit(gateResults, held);
+const stampOk = stampCheck(GATE_ONLY);
+let code = runnerExit(gateResults, held);
+if (GATE_ONLY && !stampOk && code === 0) code = 1; // S-1: a stale stamp fails --gate-only (NO-VERDICT 2 stays 2)
 console.log('BUDGET ' + (code === 0 ? 'ok' : code === 1 ? 'FAIL' : 'NO-VERDICT') + ' exit=' + code +
     ' node=' + process.version + ' wall=' + ((Date.now() - t0) / 1000).toFixed(1) + 's');
 process.exit(code);
