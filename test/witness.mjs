@@ -1751,7 +1751,7 @@ console.log('  Set foil flatness (last/first): ' + fmt(bsFoil.flatness) + '   (r
 console.log('  min BitSet/Set ratio: ' + fmt(bsRatio) + 'x  (gate >= 1.50x)');
 console.log('  firstSet O(1) control flatness (single high bit, bits >= ' + nStr(BS_GATE_MIN) + '): ' +
     fmt(bsFirst.flatness) + '   (gate >= 0.70 -- a scanning firstSet would collapse)');
-// NO MAX-single-op line: BitSet is worst-case cohort (test/set/clear/toggle are one word load +
+// NO MAX-single-op line: BitSet is worst-case cohort (test/set/unset/toggle are one word load +
 // one mask op; firstSet/nextSet are the summary descent). The O(words) bulk ops are the honest
 // co-headline (proven 0 B/op in torture), not a per-op spike.
 

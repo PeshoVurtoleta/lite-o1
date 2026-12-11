@@ -59,6 +59,7 @@ function skipReason(bin) {
   if (!existsSync(bin)) return 'no d8 on this host (' + bin + '; set LITE_O1_D8 or install jsvu v8)';
   let pc = null;
   try { pc = JSON.parse(readFileSync(join(dirname(bin), 'v8_build_config.json'), 'utf8')).pointer_compression; } catch (e) { return 'd8 at ' + bin + ': v8_build_config.json missing / unreadable -- pointer compression unverified'; }
+  if (pc === undefined) return 'd8 at ' + bin + ': v8_build_config.json has no pointer_compression key -- pointer compression unverified';
   if (pc !== true) return 'd8 at ' + bin + ' is not a pointer-compressed build (v8_build_config.json pointer_compression=' + pc + ')';
   return null;
 }

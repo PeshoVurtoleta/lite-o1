@@ -20,7 +20,9 @@
  * without _restoreDrain, a CoarseTimerWheel guard that refuses every nested drainDue, and a
  * TimerWheel / HierarchicalTimerWheel guard that restores the outer remainder before throwing.
  * Q1b HierarchicalTimerWheel fails on an HTW guard that refuses every nested drainDue finding a
- * timer due; its TimerWheel twin is a contract pin.
+ * timer due; its TimerWheel twin is mutant-checked: mutant M16 (a two-edit TimerWheel depth
+ * counter that refuses every nested drainDue) fails Q1b TimerWheel (8/9 pass; WheelDrainThrow 31/31
+ * survives), evidence .handoff/archive/1.13.3/evidence/B8/qa/mutant-m16.log.
  */
 
 import { describe, test } from 'node:test';

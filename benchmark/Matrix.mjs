@@ -221,7 +221,7 @@ export const RATIONALE = {
         verdict: 'FAIR-ALREADY', strong: NA,
         why: 'the foil is a native Set<number> -- the familiar sparse-membership default a working ' +
             'dev reaches for, already fair (not a strawman); BitSet trades Set object-key generality ' +
-            'for a dense word-indexed test/set/clear/toggle with worst-case-O(1) firstSet/nextSet via ' +
+            'for a dense word-indexed test/set/unset/toggle with worst-case-O(1) firstSet/nextSet via ' +
             'a 3-level popcount summary + zero GC. The Set degrades on cache + boxing (not big-O), so ' +
             'the evidence is the sustained throughput lead, not a foil collapse.',
     },
@@ -498,7 +498,8 @@ export const CLEAR_WITNESS = ['SparseSet', 'RingDeque', 'RandomSet', 'RingLog'];
  * SparseTable is static (no mutators at all); UnionFind's reset surface is reset()
  * (an O(n) bulk primitive, not an O(1) clear()); CuckooMap's clear() is an O(1) epoch
  * bump over a stamp column with one O(capacity) refill per 65535 clears -- not a
- * pure counter reset on every call; the rest expose an O(1) clear() but couple it to
+ * pure counter reset on every call; BitSet's clear() is O(words), RankSelect and EliasFano
+ * are static (no clear()), and the rest expose an O(1) clear() but couple it to
  * specialized state (a frozen kind, a cursor, a pool, a clock) -- transitively covered
  * by the four canonical witnesses, so a redundant elevation would dilute the witness,
  * not add honesty.

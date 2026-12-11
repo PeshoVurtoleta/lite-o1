@@ -204,7 +204,7 @@ test('RELATIVE BOUND is TIGHT at every level: now = 2g-1, delay = 62g+2 (g = 8^(
 });
 
 test('doc truth: no shipped doc claims the old 12.5% CoarseTimerWheel bound', () => {
-    // CHANGELOG is excluded: its released entries are history and its [Unreleased] Fixed entry
+    // CHANGELOG is excluded: its released entries are history and its [1.11.3] Fixed entry
     // quotes the old claim on purpose. The list is package.json files[] (+ GUIDE.md).
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     const files = pkg.files.filter((f) => f !== 'CHANGELOG.md' && f !== 'LICENSE').concat('GUIDE.md');
@@ -712,24 +712,20 @@ test('differential fuzz: every timer fires ONCE at exactly its reported fire tic
 }
 
 // B8-B1 fix: label term of the nested-drain guard / stale-head restore (clear() + refill inside a drain callback).
-{
-    const E_CTW_nothrow = { tag: 'B8-B1-CTW-nothrow' };
-    test('clear() + refill inside a non-throwing drain callback: nested-drain guard label check keeps the wheel usable', () => {
-        const w = new CoarseTimerWheel(16);
-        w.schedule(1, 1).schedule(2, 1).schedule(3, 1);
-        w.advance(1);
-        const cb = id => {
-            if (id === 1) {
-                w.clear();
-                for (let k = 4; k <= 8; k++) w.schedule(k, 1);
-                
-            }
-        };
-        w.drainDue(cb);
-        w.advance(1);
-        const fired = [];
-        w.drainDue(id => { fired.push(id); });
-        assert.deepEqual(fired, [4, 5, 6, 7, 8], 'refilled slot intact after clear() + refill in a drain callback');
-        assert.equal(w.size, 0);
-    });
-}
+test('clear() + refill inside a non-throwing drain callback: nested-drain guard label check keeps the wheel usable', () => {
+    const w = new CoarseTimerWheel(16);
+    w.schedule(1, 1).schedule(2, 1).schedule(3, 1);
+    w.advance(1);
+    const cb = id => {
+        if (id === 1) {
+            w.clear();
+            for (let k = 4; k <= 8; k++) w.schedule(k, 1);
+        }
+    };
+    w.drainDue(cb);
+    w.advance(1);
+    const fired = [];
+    w.drainDue(id => { fired.push(id); });
+    assert.deepEqual(fired, [4, 5, 6, 7, 8], 'refilled slot intact after clear() + refill in a drain callback');
+    assert.equal(w.size, 0);
+});

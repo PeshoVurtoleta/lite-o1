@@ -29,6 +29,7 @@ const SRC_ENV = process.env.LITE_O1_WFQ_SRC;
 const PRINT = process.env.LITE_O1_WFQ_PRINT === '1';
 const SRC = SRC_ENV === undefined ? fileURLToPath(new URL('../O1.js', import.meta.url)) : resolve(process.cwd(), SRC_ENV);
 if (!existsSync(SRC)) throw new Error('[WindowFoldQueryParity] LITE_O1_WFQ_SRC file not found: ' + SRC); // fail closed
+if (SRC_ENV !== undefined) console.log('[WindowFoldQueryParity] LITE_O1_WFQ_SRC=' + SRC + ' sha256/8=' + createHash('sha256').update(readFileSync(SRC)).digest('hex').slice(0, 8));
 const { WindowFold } = await import(pathToFileURL(SRC).href);
 if (typeof WindowFold !== 'function') throw new Error('[WindowFoldQueryParity] no WindowFold export in ' + SRC);
 

@@ -123,7 +123,7 @@ if (process.env.LITE_O1_TORTURE_BREAK === '1') {
     const r = runWith('scav');
     if (r.code === 0) fail('LITE_O1_TORTURE_BREAK=scav still exited 0 -- the scavenge-count lane is decorative');
     if (/\| ok \(/.test(r.stdout)) fail('LITE_O1_TORTURE_BREAK=scav printed an "ok" verdict on a failing run');
-    if (!/SparseSet/.test(r.stderr) || !/scav SparseSet \d+ minor GCs/.test(r.stderr)) fail('scav arm failed without a "scav SparseSet <n> minor GCs" line on stderr\n' + r.stderr);
+    if (!/scav SparseSet \d+ minor GCs/.test(r.stderr)) fail('scav arm failed without a "scav SparseSet <n> minor GCs" line on stderr\n' + r.stderr);
     if (!/alloc=\s*0\s*B\/op\s*\(SparseSet\)/.test(r.stdout)) fail('scav arm: GATE does not show SparseSet at 0 B/op (the retained lane must be blind to a transient)\n' + r.stdout);
 }
 

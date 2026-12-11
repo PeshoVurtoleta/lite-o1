@@ -10,9 +10,9 @@
  *   3. Boundary matrix on query: capacity 1 / N-1 / N / N+1 fill, empty, null / undefined / NaN / -0
  *      pushes, integer values -1 .. 2^53, duplicate clear, clear during forEach, re-entrant push +
  *      query inside forEach -- checked against a TRUE-definition oracle (left fold of the live
- *      window in FIFO order) where arithmetic is exact, and against the HEAD body otherwise.
+ *      window in FIFO order) where arithmetic is exact, and against the pre-A6 body otherwise.
  *   4. Adversarial: query through ONE megamorphic call site shared by 6 receiver classes (the A6
- *      mechanism's own setting) stays value-identical to the HEAD body.
+ *      mechanism's own setting) stays value-identical to the pre-A6 body.
  *   5. Retention: lite-leak tracker size() returns to 0 after WindowFold fill / forEach / query /
  *      clear cycles AND at run end (resident instance dropped last); a must-fail control that keeps
  *      references alive must hold size() > 0 after the same drain.
@@ -78,7 +78,7 @@ const WRAPS = [
 ];
 
 for (const [label, B] of WRAPS) {
-    test('query across the ' + label + ' position boundary == unshifted twin == HEAD body (Object.is)', () => {
+    test('query across the ' + label + ' position boundary == unshifted twin == pre-A6 body (Object.is)', () => {
         const START = B - 700;
         let crossed = 0;
         for (let oi = 0; oi < OPS.length; oi++) {
@@ -99,7 +99,7 @@ for (const [label, B] of WRAPS) {
                     const qa = a.query();
                     const qb = b.query();
                     assert.ok(Object.is(qb, qa), label + ' ' + op + ' cap ' + cap + ' step ' + s + ': shifted ' + qb + ' vs twin ' + qa);
-                    assert.ok(Object.is(qb, refQuery(b)), label + ' ' + op + ' step ' + s + ': live vs HEAD body');
+                    assert.ok(Object.is(qb, refQuery(b)), label + ' ' + op + ' step ' + s + ': live vs pre-A6 body');
                     assert.equal(b._E - b._F, a._E - a._F);
                     if (b._F < B && b._E > B) crossed++;
                 }
@@ -163,7 +163,7 @@ test('fill to N-1 / N / N+1 for capacities 1, 2, 3 (->4), 8: query == true fold;
     }
 });
 
-test('null / undefined / NaN / non-number pushes are refused; query unchanged; -0 matches the HEAD body', () => {
+test('null / undefined / NaN / non-number pushes are refused; query unchanged; -0 matches the pre-A6 body', () => {
     for (const op of OPS) {
         const wf = new WindowFold(4, op);
         for (const bad of [null, undefined, NaN, '1', 1n, {}, [], true]) {
@@ -190,7 +190,7 @@ test('null / undefined / NaN / non-number pushes are refused; query unchanged; -
     }
 });
 
-test('integer values -1, 2^30, 2^31-1, 2^31, 2^32-1, 2^32, 2^53-1, 2^53: MIN/MAX == true fold, all ops == HEAD body', () => {
+test('integer values -1, 2^30, 2^31-1, 2^31, 2^32-1, 2^32, 2^53-1, 2^53: MIN/MAX == true fold, all ops == pre-A6 body', () => {
     const INTS = [-1, 2 ** 30, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 1, 2 ** 32, 2 ** 53 - 1, 2 ** 53];
     for (const op of OPS) {
         for (const cap of [1, 2, 4, 8]) {
@@ -253,7 +253,7 @@ test('duplicate clear, clear during forEach, re-entrant push + query inside forE
     }
 });
 
-test('adversarial: query through one megamorphic call site (6 receiver classes) == HEAD body', () => {
+test('adversarial: query through one megamorphic call site (6 receiver classes) == pre-A6 body', () => {
     class A { query() { return 1.5; } }
     class B { query() { return -2.5; } }
     class C { query() { return 0.25; } }

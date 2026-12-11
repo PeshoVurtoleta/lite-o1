@@ -11,6 +11,8 @@
  *      (arms: no wrap, wrap by seam, wrap by public clears)
  *   Wpub  public-surface wrap, no `_` read, no seam          FAILS on M1, M2, M6, M8; [] on OLD, M9
  *   Wpriv private stamp state (Uint16, epoch values)         FAILS on M3, M9, OLD
+ *   RESTORE re-seed restore path (total re-seed failure)     FAILS on M7; driven through the instance-level
+ *      `_place` seam (a stub that fails placements; deleted again before the checks read state)
  * Seam: tests write m._epoch only UPWARD and only while size === 0 (Wpub / Wpriv / the seam-free
  * arms write none).
  * Expected values come from the spec (counts, epochs) or from independent slot scans of the
@@ -195,11 +197,11 @@ function scenarioA3(Ctor, mode, wrap) {
     return failures;
 }
 
-// ---------------------------------------------------------------- A7 (re-seed restore path)
+// ---------------------------------------------------------------- RESTORE (re-seed restore path)
 // A TOTAL re-seed failure (all 32 seed tries fail) is astronomically rare, so no public op reaches
 // it: the seam is an instance-level _place stub that fails the 51st placement of each of the first 32
 // seed attempts, then _reseed is called directly. The restore (attempt 33, original seed) runs real.
-function scenarioA7(Ctor) {
+function scenarioRESTORE(Ctor) {
     const failures = [];
     guard(() => {
         const m = new Ctor(300, 11);
@@ -217,26 +219,26 @@ function scenarioA7(Ctor) {
         let threw = '';
         try { m._reseed(999999, 999999, 1); } catch (e) { threw = String(e && e.message); }
         delete m._place;
-        if (forced !== 32) failures.push('A7: forced ' + forced + ' failures !== 32 (total failure not driven)');
-        if (!/could not place key/.test(threw)) failures.push('A7: expected "could not place key" throw, got: ' + threw);
-        if (m.seed !== seed0) failures.push('A7: seed not restored');
-        if (m.size !== size0) failures.push('A7: size ' + m.size + ' !== ' + size0);
-        if (m._epoch !== e0) failures.push('A7: _epoch moved');
+        if (forced !== 32) failures.push('RESTORE: forced ' + forced + ' failures !== 32 (total failure not driven)');
+        if (!/could not place key/.test(threw)) failures.push('RESTORE: expected "could not place key" throw, got: ' + threw);
+        if (m.seed !== seed0) failures.push('RESTORE: seed not restored');
+        if (m.size !== size0) failures.push('RESTORE: size ' + m.size + ' !== ' + size0);
+        if (m._epoch !== e0) failures.push('RESTORE: _epoch moved');
         let live = 0, bad = 0;
         const st = m._stamp;
         for (let i = 0; i < st.length; i++) { if (st[i] === m._epoch) live++; else if (st[i] !== 0) bad++; }
-        if (live !== size0) failures.push('A7: ' + live + ' live stamps !== size ' + size0);
-        if (bad !== 0) failures.push('A7: ' + bad + ' stamps outside {0, epoch}');
+        if (live !== size0) failures.push('RESTORE: ' + live + ' live stamps !== size ' + size0);
+        if (bad !== 0) failures.push('RESTORE: ' + bad + ' stamps outside {0, epoch}');
         let fe = 0, it = 0;
         m.forEach(() => { fe++; });
         for (const e of m) { if (e) it++; }
-        if (fe !== size0) failures.push('A7: forEach visited ' + fe + ' !== ' + size0);
-        if (it !== size0) failures.push('A7: iterator visited ' + it + ' !== ' + size0);
+        if (fe !== size0) failures.push('RESTORE: forEach visited ' + fe + ' !== ' + size0);
+        if (it !== size0) failures.push('RESTORE: iterator visited ' + it + ' !== ' + size0);
         let wrongVal = 0;
         for (let i = 0; i < keys.length; i++) if (m.get(keys[i]) !== i) wrongVal++;
-        if (wrongVal !== 0) failures.push('A7: ' + wrongVal + ' prior keys missing or wrong value');
-        if (m.has(999999)) failures.push('A7: rejected key present');
-    }, 'A7', failures);
+        if (wrongVal !== 0) failures.push('RESTORE: ' + wrongVal + ' prior keys missing or wrong value');
+        if (m.has(999999)) failures.push('RESTORE: rejected key present');
+    }, 'RESTORE', failures);
     return failures;
 }
 
@@ -348,7 +350,7 @@ const SCENARIOS = {
     A2: (C) => scenarioA2(C),
     A3fe: (C) => scenarioA3(C, 'forEach', false).concat(scenarioA3(C, 'forEach', 'seam'), scenarioA3(C, 'forEach', 'public')),
     A3fePub: (C) => scenarioA3(C, 'forEach', 'public'),
-    A7: (C) => scenarioA7(C),
+    RESTORE: (C) => scenarioRESTORE(C),
     A3it: (C) => scenarioA3(C, 'iter', false).concat(scenarioA3(C, 'iter', 'seam'), scenarioA3(C, 'iter', 'public')),
     A3itPub: (C) => scenarioA3(C, 'iter', 'public'),
     Wpub: (C) => scenarioW(C).pub,
@@ -368,7 +370,7 @@ const MUTANTS = {
     M3: { subs: [['if (this._epoch === CUCKOO_EPOCH_MAX) {', 'if (this._epoch !== 0) {']], fails: ['A1', 'Wpriv'] },
     M4: { subs: [[L4, 'for (let i = 0, e = this._epoch; i < total; i++) if (stamp[i] === e) fn(keys[i], vals[i], this);']], fails: ['A3fe', 'A3fePub'] },
     M5: { subs: [[L5, 'for (let i = 0, e = this._epoch; i < total; i++) if (stamp[i] === e) yield [keys[i], vals[i]];']], fails: ['A3it', 'A3itPub'] },
-    M7: { subs: [['this._seed = oldSeed; this._seed2 = oldSeed2;\n        stamp.fill(0); this._size = 0;', 'this._seed = oldSeed; this._seed2 = oldSeed2;\n        this._size = 0;']], fails: ['A7'] },
+    M7: { subs: [['this._seed = oldSeed; this._seed2 = oldSeed2;\n        stamp.fill(0); this._size = 0;', 'this._seed = oldSeed; this._seed2 = oldSeed2;\n        this._size = 0;']], fails: ['RESTORE'] },
     M6: { subs: [[U1_FROM, 'const CUCKOO_EPOCH_MAX = 0x10000;']], fails: ['A2', 'Wpub'] },
     M8: { subs: [[U1_FROM, 'const CUCKOO_EPOCH_MAX = 0x3fffffff;']], fails: ['A2', 'Wpub'] }, // half-change: Uint16 column, old bound
     M9: { subs: [[U2_FROM, 'this._stamp = new Uint32Array(total);']], fails: ['Wpriv'], pubClean: true }, // half-change: Uint32 column, new bound
@@ -410,8 +412,8 @@ test('live build: A3 re-entrant clear during forEach (non-wrap and wrap)', () =>
 test('live build: A3 re-entrant clear during the iterator (non-wrap and wrap)', () => {
     assert.deepEqual(SCENARIOS.A3it(LIVE), []);
 });
-test('live build: A7 total re-seed failure restores the logical contents', () => {
-    assert.deepEqual(SCENARIOS.A7(LIVE), []);
+test('live build: RESTORE total re-seed failure restores the logical contents', () => {
+    assert.deepEqual(SCENARIOS.RESTORE(LIVE), []);
 });
 test('live build: Wpub public-surface wrap (no _ read, no seam)', () => {
     assert.deepEqual(SCENARIOS.Wpub(LIVE), []);

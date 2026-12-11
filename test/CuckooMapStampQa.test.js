@@ -64,7 +64,7 @@ const LIVE = (await import(pathToFileURL(SRC).href)).CuckooMap;
 if (typeof LIVE !== 'function') throw new Error('[CuckooMapStampQa] no CuckooMap export in ' + SRC);
 
 const EPOCH_MAX = 0xffff; // 2^16 - 1 (U1)
-const hex = (n) => '0x' + Number(n).toString(16);
+const hex = (n) => (Number(n) < 0 ? '-0x' + (-Number(n)).toString(16) : '0x' + Number(n).toString(16));
 
 // ---------------------------------------------------------------- helpers
 function mulberry32(a) { // seeded 32-bit-exact PRNG
@@ -299,7 +299,7 @@ function scenarioG1p(Ctor) {
 }
 
 // ---------------------------------------------------------------- G1x: total re-seed failure, both tables
-// Same seam as test/CuckooMapStamp.test.js scenarioA7, with a wider leftover: the forced failure comes
+// Same seam as test/CuckooMapStamp.test.js scenarioRESTORE, with a wider leftover: the forced failure comes
 // at placement 181 of each try, when the second table already holds live entries (asserted).
 function scenarioG1x(Ctor) {
     const F = [], tag = 'G1x';
