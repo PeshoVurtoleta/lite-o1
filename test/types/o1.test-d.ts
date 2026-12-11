@@ -583,6 +583,27 @@ const bad1: BitSet = bs.intersects(other);
 void bad1;
 // @ts-expect-error -- intersectionSize returns a number, it is not chainable.
 bs.intersectionSize(other).and(other);
+// @ts-expect-error -- isSubsetOf returns a boolean, not a string.
+const bad_isSubsetOf: string = bs.isSubsetOf(other);
+void bad_isSubsetOf;
+// @ts-expect-error -- equals returns a boolean, not a string.
+const bad_equals: string = bs.equals(other);
+void bad_equals;
+// @ts-expect-error -- unionSize returns a number, not a string.
+const bad_unionSize: string = bs.unionSize(other);
+void bad_unionSize;
+// @ts-expect-error -- differenceSize returns a number, not a string.
+const bad_differenceSize: string = bs.differenceSize(other);
+void bad_differenceSize;
+// @ts-expect-error -- symmetricDifferenceSize returns a number, not a string.
+const bad_symmetricDifferenceSize: string = bs.symmetricDifferenceSize(other);
+void bad_symmetricDifferenceSize;
+// @ts-expect-error -- lastSet returns a number, not a string.
+const bad_lastSet: string = bs.lastSet();
+void bad_lastSet;
+// @ts-expect-error -- prevSet returns a number, not a string.
+const bad_prevSet: string = bs.prevSet(4);
+void bad_prevSet;
 
 // --- AliasTable ------------------------------------------------------------
 

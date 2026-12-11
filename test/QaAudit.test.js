@@ -41,6 +41,11 @@ test('VERSION trinity: O1.js const, package.json, and llms.txt agree byte-for-by
     const m = llms.match(/^Version:\s*(\S+)/m);
     assert.ok(m, 'llms.txt must carry a "Version: <x>" header line');
     assert.equal(m[1], VERSION, 'llms.txt Version header !== O1.js VERSION const');
+    // O1.js header comment (line 6: " * v<x> ships ...") carries the version too.
+    const head = readFileSync(join(ROOT, 'O1.js'), 'utf8').split('\n')[5];
+    const hm = head.match(/^ \* v(\S+) ships /);
+    assert.ok(hm, 'O1.js line 6 must read " * v<version> ships ...": ' + head);
+    assert.equal(hm[1], VERSION, 'O1.js header comment version !== VERSION const');
 });
 
 // --- universe-size boundary: N=1 (the smallest legal universe) -------------

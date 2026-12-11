@@ -1075,6 +1075,11 @@ test('#1 CLEAR_WITNESS is EXACTLY the four container members; each has a clear()
         assert.ok(typeof CLEAR_WITNESS_EXCLUDED[m] === 'string' && CLEAR_WITNESS_EXCLUDED[m].length > 0,
             m + ' needs a non-empty exclusion reason');
     }
+    // Pre-B1 reason (git show e626ad6 -- benchmark/Matrix.mjs, removed line) was false: the clear() is an
+    // epoch bump, not an occupancy fill on every call. Must not return.
+    assert.doesNotMatch(CLEAR_WITNESS_EXCLUDED.CuckooMap, /O\(capacity\) occupancy fill/,
+        'CuckooMap exclusion reason regressed to the false pre-B1 text');
+    assert.match(CLEAR_WITNESS_EXCLUDED.CuckooMap, /epoch/, 'CuckooMap exclusion reason must name the epoch bump');
 });
 
 test('#2 OP_CLASS: iterate is O(n)-per-call for the non-static members; the static rows (SparseTable, AliasTable, RankSelect, EliasFano) are all n/a', () => {

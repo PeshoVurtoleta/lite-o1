@@ -44,7 +44,7 @@ test('constructor: accepts [1, 2^25]; rejects 0 / -1 / 2.5 / NaN / >2^25 / null 
 
 // --- word-boundary round trip ----------------------------------------------
 
-test('test/set/clear/toggle round-trip across word boundaries: bit 31, 32, 33, last, one-past', () => {
+test('test/set/unset/toggle round-trip across word boundaries: bit 31, 32, 33, last, one-past', () => {
     const b = new BitSet(100);
     for (const i of [31, 32, 33, 99]) {
         assert.equal(b.test(i), false);
@@ -72,7 +72,10 @@ test('test/set/clear/toggle round-trip across word boundaries: bit 31, 32, 33, l
 
 test('mutators (set/unset/toggle) throw [lite-o1] on a bad index; queries never throw', () => {
     const b = new BitSet(64);
-    for (const bad of [-1, 64, 1.5, NaN, null, undefined, Symbol('x'), 5n, '3']) {
+    // bits 0 / 31 / 63 set: a uint32-wrapping index (2^32, 2^32+63) must not alias them.
+    b.set(0); b.set(31); b.set(63);
+    for (const bad of [-1, 64, 1.5, NaN, null, undefined, Symbol('x'), 5n, '3',
+        2 ** 31, 2 ** 32 - 1, 2 ** 32, 2 ** 32 + 63, 2 ** 53]) {
         assert.throws(() => b.set(bad), litO1, 'set(' + String(bad) + ')');
         assert.throws(() => b.unset(bad), litO1, 'unset(' + String(bad) + ')');
         assert.throws(() => b.toggle(bad), litO1, 'toggle(' + String(bad) + ')');
@@ -211,7 +214,7 @@ test('bulk ops throw [lite-o1] on a capacity mismatch or a non-BitSet operand', 
 
 // --- differential fuzz vs a Set oracle -------------------------------------
 
-test('DIFFERENTIAL: >= 1e5 random set/clear/toggle ops vs a Set oracle, 0 divergences', () => {
+test('DIFFERENTIAL: >= 1e5 random set/unset/toggle ops vs a Set oracle, 0 divergences', () => {
     const N = 4096;
     const b = new BitSet(N);
     const oracle = new Set();

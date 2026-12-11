@@ -591,7 +591,8 @@ for (const n of SIZES) {
             assert.ok(r.alias[k] >= 1, k + ' never self-aliased: ' + brief(r));
         }
         if (n > 1024) assert.ok(r.phaseOps.S > 0, 'no S phase: ' + brief(r));
-        assert.ok(r.fullChecks >= Math.floor(r.ops / fullKFor(n)), 'full checks < ops / K: ' + brief(r));
+        // floor(ops/K) periodic checks (op % K === K-1) + 1 end-of-lane check, plus any bulk/all extras.
+        assert.ok(r.fullChecks >= Math.floor(r.ops / fullKFor(n)) + 1, 'full checks < ops / K + 1: ' + brief(r));
     });
 }
 

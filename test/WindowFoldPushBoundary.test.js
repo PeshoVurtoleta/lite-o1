@@ -34,6 +34,12 @@ if (typeof WindowFold !== 'function') throw new Error('[WindowFoldPushBoundary] 
 const OPS = ['SUM', 'MIN', 'MAX', 'PRODUCT'];
 const MAX_SEQ = 2 ** 53;
 const FIELDS = ['_F', '_E', '_s', '_bsum', '_job', '_e0', '_aggMid', '_c', '_revAcc', '_m', '_p', '_aggS2'];
+
+// FIELDS guard: a renamed private field reads undefined on BOTH twins and Object.is would pass silently.
+test('FIELDS guard: every compared field is a number on a fresh WindowFold', () => {
+    const wf = new WindowFold(1, 'SUM');
+    for (const f of FIELDS) assert.equal(typeof wf[f], 'number', 'field ' + f + ' is not a number (renamed?)');
+});
 const CEIL_ERR = 'RangeError: [lite-o1] WindowFold position ceiling 2^53 reached; call clear() to reuse';
 
 // ---- the HEAD (before-A7, 3f2411c) push body, verbatim (this -> wf) ----

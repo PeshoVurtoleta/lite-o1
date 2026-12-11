@@ -8,7 +8,7 @@
  *      the instance's private fields + wf._cmb / _advance / _bad / _full / _seqOverflow, and applied
  *      to a TWIN instance of the SAME build (the only difference under test is the push body). On
  *      4 ops x 64 seeded traces x 3000 steps (push / evict / clear / query / forEach; fractions,
- *      +/-0, +/-Infinity, ints, bad values NaN '1' Symbol 1n null) the live push and refPush must
+ *      +/-0, subnormals, +/-Infinity, ints, bad values NaN '1' Symbol 1n null) the live push and refPush must
  *      agree on: return value (Object.is) or the throw (constructor + message), the 12 mutable
  *      fields _F _E _s _bsum _job _e0 _aggMid _c _revAcc _m _p _aggS2, the _val / _agg bytes,
  *      query(), and the forEach sequence. A rejected push leaves state byte-identical.
@@ -48,6 +48,12 @@ const POOL = [0, -0, 1, -1, 0.5, 2 ** 31, -(2 ** 53), 1e-300, 3e300, -3e300, Inf
 const BAD = [NaN, '1', Symbol('x'), 1n, null, undefined, {}, true];
 const MAX_SEQ = 2 ** 53; // the documented position ceiling
 const FIELDS = ['_F', '_E', '_s', '_bsum', '_job', '_e0', '_aggMid', '_c', '_revAcc', '_m', '_p', '_aggS2'];
+
+// FIELDS guard: a renamed private field reads undefined on BOTH twins and Object.is would pass silently.
+test('FIELDS guard: every compared field is a number on a fresh WindowFold', () => {
+    const wf = new WindowFold(1, 'SUM');
+    for (const f of FIELDS) assert.equal(typeof wf[f], 'number', 'field ' + f + ' is not a number (renamed?)');
+});
 
 // Pins cut on .handoff/before-A7/O1.js (sha256/8 1379e8f8 == git show HEAD:O1.js, 3f2411c), 2026-11-26;
 // re-cut by qa A7 the same day after the 3 subnormals joined POOL (counts unchanged, digests new).
