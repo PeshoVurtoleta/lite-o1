@@ -29,6 +29,9 @@
  *        a re-set counts as a NEW key                                               ZS, Z0, Z1, M1
  *   H2   the refill on a column LONGER than 2^16 slots (262144), stale stamps on
  *        both sides of slot 65536 and on slots 65535 / 65536 themselves             ZT, ZE, Z0, Z1, M1
+ *   H4   the LAST slot: capacity 8 (16 slots), 12 fixed keys planted at epoch 1 fill table 0
+ *        and table 1's last bucket (slots 12..15), then 65535 public clears. No planted
+ *        key reads back (has / get / delete / forEach / iterator), a re-set is NEW     ZL
  *   H3   a PENDING forEach / iterator walk: (a) the wrapping clear at 0xffff with
  *        live entries and stale stamp-1 entries in BOTH tables above the cursor,
  *        (b) the same + sets, (c) one full cycle of 65535 clears inside the walk    ZS, Z0, Z1, M1
@@ -37,11 +40,15 @@
  *   ZS   the refill zeroes only the stamps equal to 1 (the restart epoch), not the column
  *   ZT   the refill stops at slot 2^16:        fill(0, 0, 0x10000)
  *   ZE   the refill stops at the epoch bound:  fill(0, 0, CUCKOO_EPOCH_MAX), slot 65535 is left
+ *        ZE also leaves slot 65535 stamped: asserted by refillProbe() below, not only printed.
+ *   ZL   the refill is one slot short:          fill(0, 0, length - 1), the last slot is left
  *   Z0   the refill covers table 0 only        Z1   the refill covers table 1 only
  *   M1   the refill is dropped (the text of test/CuckooMapStamp.test.js M1; a control here)
  *   OLD  Uint32 column + bound 0x3fffffff (code-equal to the pre-B1-U16 build): every `pub` list must
  *        be [] (the public surface is equal by design) and every `cov` list must be >= 1 (the epoch
- *        never wraps there), which is what proves the pub lists read no private state.
+ *        never wraps there). That proves the pub lists are independent of the epoch values and of
+ *        the wrap (a build with other epochs and no wrap reads the same); it does not prove that
+ *        no private field is read -- the code of the pub lists above is the evidence for that.
  *
  * Expected values come from the spec (a cleared map is empty at every later epoch; epoch after N
  * clears = 1 + (N mod 65535)), never from running the build and copying.
@@ -196,6 +203,53 @@ function scenarioH2(Ctor) {
     return { pub, cov };
 }
 
+// ---------------------------------------------------------------- H4: the LAST slot of the column
+// capacity 8 -> 16 slots (table 0 = slots 0..7, table 1 = slots 8..15, table 1's last bucket = 12..15).
+// H4_KEYS were found by an offline search (not part of this file): planted in this order at epoch 1 with
+// seed 7, they fill all 8 slots of table 0 and all 4 slots of table 1's LAST bucket, so slot 15 (the last
+// slot) and slot 0 both carry stamp 1. A refill that stops one slot short leaves slot 15 at stamp 1, live
+// again at epoch 1 after the wrap (ZL); every other scenario leaves its last slot unstamped or unobserved.
+const H4_KEYS = [247,264,281,298,315,332,349,366,383,400,417,434];
+function scenarioH4(Ctor) {
+    const pub = [], cov = [], tag = 'H4';
+    guard(() => {
+        const m = new Ctor(8, 7);
+        const N = H4_KEYS.length;
+        if (m._stamp.length !== 16 || m._fourB !== 8) cov.push(tag + ': geometry ' + m._stamp.length + ' slots / table 1 at ' + m._fourB + ', expected 16 / 8');
+        for (let j = 0; j < N; j++) m.set(H4_KEYS[j], j + 0.5);
+        if (m.size !== N) pub.push(tag + ': size ' + m.size + ' !== ' + N + ' after planting');
+        let miss = 0;
+        for (let j = 0; j < N; j++) if (m.has(H4_KEYS[j]) !== true || m.get(H4_KEYS[j]) !== j + 0.5) miss++;
+        if (miss !== 0) pub.push(tag + ': ' + miss + ' of ' + N + ' planted keys do not read back');
+        if (m._epoch !== 1) cov.push(tag + ': planting epoch ' + m._epoch + ' !== 1');
+        const st = m._stamp;
+        if (st[st.length - 1] !== 1 || st[0] !== 1) cov.push(tag + ': coverage, stamps of slots 15 / 0 are ' + st[st.length - 1] + ' / ' + st[0] + ', expected 1 / 1');
+        const t0 = split(m, 1, m._fourB);
+        if (t0[0] !== 8) cov.push(tag + ': coverage, table 0 holds ' + t0[0] + ' stamps of 1, expected 8 (full)');
+        for (let i = 12; i < 16; i++) if (st[i] !== 1) cov.push(tag + ': coverage, slot ' + i + ' of the last bucket of table 1 has stamp ' + st[i] + ', expected 1');
+        for (let c = 1; c <= EPOCH_MAX; c++) m.clear(); // N = 65535: the wrap; the epoch restarts at 1
+        if (m._epoch !== 1) cov.push(tag + ': _epoch ' + m._epoch + ' after 65535 clears, expected 1 (the wrap)');
+        if (m.size !== 0) pub.push(tag + ': size ' + m.size + ' after the wrap');
+        let has = 0, get = 0;
+        for (let j = 0; j < N; j++) { if (m.has(H4_KEYS[j]) !== false) has++; if (m.get(H4_KEYS[j]) !== undefined) get++; }
+        if (has !== 0 || get !== 0) pub.push(tag + ': after the wrap ' + has + ' planted keys read present by has, ' + get + ' by get (of ' + N + ')');
+        const w = walkCounts(m);
+        if (w[0] !== 0 || w[1] !== 0) pub.push(tag + ': forEach / iterator visit ' + w[0] + ' / ' + w[1] + ' entries after the wrap, expected 0 / 0');
+        let del = 0;
+        for (let j = 0; j < N; j++) if (m.delete(H4_KEYS[j]) !== false) del++;
+        if (del !== 0) pub.push(tag + ': delete returned true for ' + del + ' of ' + N + ' keys planted before the wrap');
+        if (m.size !== 0) pub.push(tag + ': size ' + m.size + ' after deleting absent keys, expected 0');
+        let notNew = 0;
+        for (let j = 0; j < N; j++) { const s0 = m.size; m.set(H4_KEYS[j], -j); if (m.size !== s0 + 1) notNew++; }
+        if (notNew !== 0) pub.push(tag + ': ' + notNew + ' of ' + N + ' re-sets of a planted key did not grow size (taken as an update of a stale entry)');
+        let bad = 0;
+        for (let j = 0; j < N; j++) if (m.get(H4_KEYS[j]) !== -j) bad++;
+        const w2 = walkCounts(m);
+        if (m.size !== N || bad !== 0 || w2[0] !== N || w2[1] !== N) pub.push(tag + ': after the re-sets, size ' + m.size + ' / ' + bad + ' wrong reads / walks ' + w2[0] + ', ' + w2[1] + ' (expected ' + N + ' / 0 / ' + N + ', ' + N + ')');
+    }, tag, pub);
+    return { pub, cov };
+}
+
 // ---------------------------------------------------------------- H3: a pending walk across the wrap / a full cycle
 // mode: 'forEach' | 'iter'. The walk runs `onFirst` at its FIRST visit and records every later visit.
 function scenarioH3(Ctor, mode) {
@@ -287,6 +341,7 @@ const RUNNERS = {
     H2: (C) => scenarioH2(C),
     H3fe: (C) => scenarioH3(C, 'forEach'),
     H3it: (C) => scenarioH3(C, 'iter'),
+    H4: (C) => scenarioH4(C),
 };
 const cache = new Map(); // Ctor -> { id -> { pub, cov } }: each scenario runs once per build
 function result(C, id) {
@@ -307,9 +362,20 @@ const MUTANTS = {
     ZE: { subs: [[WRAP, 'this._stamp.fill(0, 0, CUCKOO_EPOCH_MAX); this._epoch = 1;']], fails: ['H2'] },
     Z0: { subs: [[WRAP, 'this._stamp.fill(0, 0, this._fourB); this._epoch = 1;']], fails: ['H1', 'H2', 'H3fe', 'H3it'] },
     Z1: { subs: [[WRAP, 'this._stamp.fill(0, this._fourB); this._epoch = 1;']], fails: ['H1', 'H2', 'H3fe', 'H3it'] },
+    ZL: { subs: [[WRAP, 'this._stamp.fill(0, 0, this._stamp.length - 1); this._epoch = 1;']], fails: ['H4'] },
     M1: { subs: [[WRAP, 'this._epoch = 1;']], fails: ['H1', 'H2', 'H3fe', 'H3it'] },
     OLD: { subs: [[U2_FROM, 'this._stamp = new Uint32Array(total);'], [U1_FROM, 'const CUCKOO_EPOCH_MAX = 0x3fffffff;']], fails: [], pubClean: true },
 };
+
+// PRIVATE (harness check of a mutant's own claim): on the 262144-slot column stamp slots 65534 / 65535
+// with 1 and run the wrapping clear (65535 public clears from the fresh epoch 1). A refill of the whole
+// column zeroes both -> [0, 0]; ZE (end bound 65535) zeroes 65534 and leaves 65535 -> [0, 1].
+function refillProbe(Ctor) {
+    const m = new Ctor(120000, 7);
+    m._stamp[0xfffe] = 1; m._stamp[0xffff] = 1;
+    for (let c = 1; c <= EPOCH_MAX; c++) m.clear();
+    return [m._epoch, m._stamp[0xfffe], m._stamp[0xffff]];
+}
 
 // One exact single-match substitution; anything else is a harness error, never a silent pass.
 function substitute(text, from, to, name) {
@@ -338,6 +404,7 @@ const LIVE_TITLES = {
     H1: 'H1 no key planted at epoch e reads back, deletes or updates 65535 public clears later (e = 1, 2, 3, 0x8000, 0xfffe, 0xffff)',
     H2: 'H2 the wrap refill reaches every stamped slot of a 262144-slot column (200000 stale stamps on both sides of slot 2^16; the unstamped slots, the last one among them, are not pinned)',
     H3fe: 'H3 a pending forEach across the wrapping clear at 0xffff (both tables) and across a full cycle of 65535 clears',
+    H4: 'H4 the last slot of a 16-slot column: 12 keys planted at epoch 1 (table 0 full, table 1 last bucket full) are gone after 65535 clears (has / get / delete / forEach / iterator), a re-set is new',
     H3it: 'H3 a pending iterator across the wrapping clear at 0xffff (both tables) and across a full cycle of 65535 clears',
 };
 for (const id of Object.keys(RUNNERS)) {
@@ -359,6 +426,10 @@ test('harness: a mutant anchor must match exactly once and change the text; ever
     for (const id of Object.keys(RUNNERS)) assert.ok(covered.has(id), 'scenario ' + id + ' has no mutant');
 });
 
+test('live build: the wrap refill zeroes slots 65534 and 65535 of the 262144-slot column (the ZE claim, control)', () => {
+    assert.deepEqual(refillProbe(LIVE), [1, 0, 0]);
+});
+
 for (const name of Object.keys(MUTANTS)) {
     const M = MUTANTS[name];
     const title = M.pubClean ? 'mutant ' + name + ' (the pre-B1-U16 build): every public list is [], every coverage list fails'
@@ -366,6 +437,7 @@ for (const name of Object.keys(MUTANTS)) {
     test(title, async () => {
         const C = await loadMutant(name);
         const row = [];
+        if (name === 'ZE') assert.deepEqual(refillProbe(C), [1, 0, 1], 'ZE must zero slot 65534 and leave slot 65535 stamped');
         for (const id of Object.keys(RUNNERS)) {
             const r = result(C, id);
             row.push(id + '=' + r.pub.length + '/' + r.cov.length);
