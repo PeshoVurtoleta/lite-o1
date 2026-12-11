@@ -66,6 +66,7 @@ undefined special-case, no argument inspection). **`clear()`** is the NO-ARG who
 matching SparseSet / RingDeque / every cohort member's `clear()` (O(words), 0 B/op, no
 reallocation). This keeps every mutator fail-closed and removes the fail-open wipe. The rename was
 applied across O1.js, O1.d.ts, llms.txt, README.md, GUIDE.md, the tests, and the benchmark.
+ROADMAP.md section 5 (the planner text, originally `clear(i)`) and ADR 0024 were aligned on 2026-12-08.
 
 ## NON-OVERLAP (the load-bearing boundary, settled by the 2026-09-22 audit)
 
@@ -215,13 +216,14 @@ pre-window warm-up. `minor > 0` on the GATE line is the harness-regression signa
 ### The mismatch-message exception (D-MIS, ruled 2026-12-07 "Document and ship")
 
 Maintainer ruling, 2026-12-07 (D-MIS): "Document and ship". It shipped in 1.13.0 as documentation only (README,
-llms.txt, CHANGELOG [1.13.0]); `O1.js` did not change. The documented behaviour, as the CHANGELOG states it: when
+llms.txt, CHANGELOG [1.13.0]); `O1.js` did not change for it. The documented behaviour, as the CHANGELOG states it: when
 `other` is not a BitSet, the error message is built with `String(other)`; if that conversion itself throws
 (`Object.create(null)` gives a TypeError, an object whose `toString` throws gives the caller's own error), that
 error is thrown instead of RangeError `[lite-o1]`. It is pre-existing and covers the seven two-set methods and the
 four bulk ops (`and` / `or` / `xor` / `andNot`). A Proxy that throws during the check (a throwing trap, or a
 revoked Proxy) propagates its error the same way. Still fail closed: no answer is returned and nothing is written.
-This narrows the Q-CAP line above for those arguments only. An engine change that describes `other` without
+This narrows the Q-CAP line above, and decision 4's "Bulk ops throw `[lite-o1]` on a capacity mismatch (or a
+non-BitSet operand)", for those arguments only. A code change in `O1.js` that describes `other` without
 `String(other)` would be a later PATCH, started only on the maintainer's word; it is not part of 1.13.0.
 
 ### Out of scope here

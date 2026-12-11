@@ -125,7 +125,7 @@ the worst single op, not hiding it behind the flat average.
 - Remaining post-1.0 work: SparseTable / StaticRMQ (1.3.0), which carries the "admit static,
   build-once members?" boundary call.
 
-## Addendum 2026-12-08 -- stamped O(1) clear (B1, commit 81be17b, released in 1.13.2)
+## Addendum 2026-12-08 -- stamped epoch-bump clear (B1, commit 81be17b, released in 1.13.2)
 
 (Amended 2026-12-09, see the next addendum: the build facts below are corrected in place to the
 current code.) `CuckooMap.clear()` is an epoch bump. The public API is unchanged (get / set /
@@ -188,11 +188,12 @@ rulings: Q-EPOCH and Q-CONST, 2026-12-08.
 - **Witness scope.** CuckooMap is NOT in the clear()-invariance witness set of the benchmark kit
   (`CLEAR_WITNESS` in `benchmark/Matrix.mjs`: SparseSet, RingDeque, RandomSet, RingLog; asserted by
   `test/Bench.test.mjs`), and `npm run witness` (`test/witness.mjs`) has no CuckooMap `clear()`
-  lane. Its O(1) clear is gated by `node:test` and torture (above), not witnessed.
+  lane. Its epoch-bump clear (O(1), with one O(capacity) refill per 65535 clears) is gated by
+  `node:test` and torture (above), not witnessed.
 - **No speed claim.** The lookup cost of the stamp compare against the old byte test is not
   measured. It is a STATISTICAL claim and waits for the hosted A/B gate
-  (`@zakkster/lite-ab-gate`, not adopted yet). "O(1)" for `clear()` is an operation-count
-  claim.
+  (`@zakkster/lite-ab-gate`, not adopted yet). "O(1)" for `clear()` (one O(capacity) refill per 65535
+  clears) is an operation-count claim.
 
 ## Addendum 2026-12-09 -- stamp column narrowed to Uint16Array (B1-U16, commit 38e26e4, released in 1.13.2)
 

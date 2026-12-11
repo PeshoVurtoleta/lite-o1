@@ -53,7 +53,8 @@ The question: is either one a rung of its own (a package, or a label distinct fr
    - Parity: the final parent array must match an un-instrumented O1.js run byte for byte.
    - A must-fail control (a counter that forgets union's own write) must disagree with the
      re-implementation. It did.
-   - Provenance: node v26.8.2, run stamped 2026-11-17T22:24:13Z. The probe is a scratch script, not a repo gate.
+   - Provenance: node v26.8.2, run stamped 2026-11-17T22:24:13Z. The probe is a repo-only script,
+     not a gate. Reproduce with `node bench/probes/uf-steps.mjs`.
 
    The table pasted with the 2026-10-20 decision (0.417 steps/op random, ~1.47 deep) came from
    another conversation that did not record its workloads or its step definition. It was not

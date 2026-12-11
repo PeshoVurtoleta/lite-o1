@@ -28,7 +28,7 @@ verbatim from RESEARCH.md so they are not a surprise at planning time.
 | **M15** | **AliasTable** (Vose weighted sampling) | 1.5.0 | O(1) worst-case sample (after O(n) build) | SHIPPED |
 | **M16** | **CoarseTimerWheel** (near-unbounded approximate wheel) | 1.6.0 | O(1) worst-case, no cascade/no spike; approximate fire time < 8/62 (~12.9%) disclosed | SHIPPED (ADR 0022) |
 | **M17** | **WindowFold / DABA-Lite** (general sliding-window aggregation) | 1.7.0 | O(1) worst-case push/evict/query (DABA-Lite) | SHIPPED (ADR 0023) |
-| **M18** | **RankSelect bitvector** (cs-poppy class) | 1.8.0 | O(1) worst-case rank + O(1) select (after O(n) build) (select bound: see 1.11.2 note) | SHIPPED (ADR 0024; awaiting publish) |
+| **M18** | **RankSelect bitvector** (cs-poppy class) | 1.8.0 | O(1) worst-case rank + O(1) select (after O(n) build) (select bound: see 1.11.2 note) | SHIPPED (ADR 0024) |
 | **M19** | **EliasFano** (succinct monotone-sequence codec) | 1.9.0 | O(1) worst-case access (select bound: see 1.11.2 note) + data-dependent O(1)-typical/O(log n)-worst nextGEQ, ~2+log2(U/n) bits/elem, on the M18 rank/select layer | SHIPPED (ADR 0025; HOME resolved = lite-o1, lite-loglogn is DYNAMIC so it does not fit a static codec) |
 | **M20** | **Reservoir** (Algorithm R streaming sampler) | 1.10.0 | exact uniform k-sample from an UNBOUNDED stream, worst-case O(1)/item | SHIPPED (ADR 0026; Algorithm R -- per-item worst-case O(1); L rejected as data-dependent; add()/get(), no sample(); clear() vs reset()) |
 | **M21** | **WindowFoldUint32** (bitwise/masking window engine) | 1.11.0 | bitwise OR/AND/XOR sliding-window folds over Uint32 masks; DABA-Lite core | SHIPPED (ADR 0027; renamed from WindowFoldInt32 -> Uint32 lane; strict uint32 fail-closed, never coerced; CLOSES lite-o1 at 21) |
@@ -272,7 +272,7 @@ before vs after:
   - `has`, `delete`, `_evict`, driven by 400 rounds of fill / probe / half-delete on a map filled to 90% of its
     capacity: SAME on both tools (exit 0).
   - a target the driver never calls: NO-VERDICT on both (`no execution evidence` / `no compile ... never called`).
-  - `clear` (24 B of bytecode) read NO-VERDICT on both tools after 400 calls and again after 30,400 calls (no
+  - `clear` (24 B of bytecode; A9-time record -- clear's budget limit is 57 B since B1, test/budget/limits.json) read NO-VERDICT on both tools after 400 calls and again after 30,400 calls (no
     optimizing compile of its own); with `--v8-flags "--no-turbo-inlining --no-maglev-inlining"` it read SAME on
     both. A method that reads NO-VERDICT this way may therefore need those flags; sizes taken with them are not
     comparable with default-flag sizes (`has` turbo: 1468 B default, 2008 B with the flags).
@@ -287,7 +287,7 @@ before vs after:
 ## 4. Session order
 
 ```
-M14 (BitSet 1.4.0) ──► M15 (AliasTable 1.5.0)
+M14 (BitSet 1.4.0) --> M15 (AliasTable 1.5.0)
 ```
 
 Strictly sequential, one concept per release, same cadence as members 1-13.
@@ -754,7 +754,7 @@ DONE WHEN
 
 M16 (CoarseTimerWheel) SHIPPED in 1.6.0. M17 (WindowFold) and M18 (Rank/Select) are
 independent of each other; suggested order WindowFold first (broadest reuse -- charts /
-audio / telemetry), then Rank/Select (which also unblocks a future Elias-Fano and is a
+audio / telemetry), then Rank/Select (whose rank/select layer carried Elias-Fano, since SHIPPED in 1.9.0 (ADR 0025), and is a
 substrate lite-loglogn re-adopts). Reorder freely.
 
 ### Finishing lite-o1 -- the M19-M21 closing sequence (GREENLIT 2026-09-23)
@@ -767,7 +767,7 @@ in `RESEARCH.md` section 4, "Deferred candidates beyond M18".
 
 | # | Member | Ver | One-line | Depends on | SETTLE FIRST |
 |---|--------|-----|----------|------------|--------------|
-| **M19** | **EliasFano** (succinct monotone-sequence codec) | 1.9.0 | O(1) worst-case access + data-dependent O(1)-typical/O(log n)-worst nextGEQ, ~2 + log2(U/n) bits/elem, on the M18 rank/select layer | M18 (RankSelect, shipped) | **SHIPPED (ADR 0025).** HOME RESOLVED = lite-o1: lite-loglogn is a DYNAMIC add/delete predecessor family and does NOT fit a STATIC codec (and does not actually plan EliasFano -- the earlier note was stale). Framing A: access() worst-case O(1) headline + succinct space; nextGEQ() shipped and labeled DATA-DEPENDENT (O(1) typical / O(log n) worst), the family's first data-dependent op -- NOT a clean expected-O(1). |
+| **M19** | **EliasFano** (succinct monotone-sequence codec) | 1.9.0 | O(1) worst-case access (select bound: see 1.11.2 note) + data-dependent O(1)-typical/O(log n)-worst nextGEQ, ~2 + log2(U/n) bits/elem, on the M18 rank/select layer | M18 (RankSelect, shipped) | **SHIPPED (ADR 0025).** HOME RESOLVED = lite-o1: lite-loglogn is a DYNAMIC add/delete predecessor family and does NOT fit a STATIC codec (and does not actually plan EliasFano -- the earlier note was stale). Framing A: access() worst-case O(1) headline + succinct space; nextGEQ() shipped and labeled DATA-DEPENDENT (O(1) typical / O(log n) worst), the family's first data-dependent op -- NOT a clean expected-O(1). |
 | **M20** | **Reservoir** (Algorithm R) | 1.10.0 | exact uniform k-sample from an UNBOUNDED stream, worst-case O(1)/item; distinct from RandomSet (live set) / AliasTable (static weights) | none | **SHIPPED (ADR 0026).** Algorithm R chosen (per-item worst-case O(1) -- the honesty fit); Algorithm L REJECTED (skip-based EXPECTED cost -- a second data-dependent member). Fixed EXACT k, ONE Float64 store, per-instance NR-LCG seed. Surface: add(v)/get(i)/forEach/iterate + size/seen/capacity/seed + clear() (no reseed) / reset() (reseed); NO sample() (the reservoir IS the sample). 2^53 seen ceiling fails closed. Weighted reservoir (A-Res) OUT of scope. |
 | **M21** | **WindowFoldUint32** (bitwise/masking window engine) | 1.11.0 | bitwise OR/AND/XOR sliding-window folds a Float64 lane cannot honestly carry (ADR 0023 deferral) | M17 (DABA-Lite core, design-parity) | **SHIPPED (ADR 0027).** Branded as the BITWISE/MASKING engine (not a clone) -- register width dictates structure. RENAMED WindowFoldInt32 -> **WindowFoldUint32** (Uint32 lane: masks are unsigned; AND identity 0xFFFFFFFF reads as 4294967295). Op set = the three associative bitwise monoids OR/AND/XOR only (no int MIN/MAX -- WindowFold's Float64 covers numeric). Separate class. Value contract = STRICT fail-closed uint32 (`(mask>>>0)!==mask` throws; NEVER coerced -- silent truncation of a 53-bit int would violate the fail-closed law). Same DABA-Lite worst-case-O(1) core; query = a single ALU op. CLOSES lite-o1 at 21 members. |
 
@@ -816,7 +816,7 @@ RankSelect select1/select0 were mislabelled worst-case O(1) (a linear block walk
 
 ---
 
-## 9. Research intake (2026-10-18) -- clear() patches + cache-tier disclosure  [P1 and P3 LANDED; P2 PROPOSED, not scheduled]
+## 9. Research intake (2026-10-18) -- clear() patches + cache-tier disclosure  [P1 LANDED 1.13.2 (B1); P3 LANDED 1.13.1; P2 OPEN, queued in B5 (READY, not started)]
 
 **Sequencing (maintainer, 2026-10-18):** the lite-signal 1.6.0 release has the highest priority.
 Nothing here starts before it ships. Suite-wide order: `../Research/SUMMARY.md` section 1.
@@ -827,10 +827,10 @@ new members and no public API change. Every speed figure in the sources is REPOR
 host (260 MB L3). None enters README, GUIDE, llms.txt or CHANGELOG until a run from this cycle
 reproduces it under `quiet-lock.mjs`.
 
-| id | item | where (checked 2026-10-18 at 1.11.1) | size | SETTLE FIRST |
+| id | item | where (checked 2026-10-18 at 1.11.1; O1.js line refs re-pinned 2026-12-11 at 8837c66 / 047d36ab) | size | SETTLE FIRST |
 | --- | --- | --- | --- | --- |
-| **P1** | CuckooMap stamped clear: O(capacity) -> O(1) | checked at 1.11.1: `_occ = new Uint8Array(total)`, `clear() { this._occ.fill(0); ... }` (both replaced) | tiny | LANDED at 81be17b (2026-12-08); stamp column narrowed to `Uint16Array` at 38e26e4 (unit B1-U16, 2026-12-09; both released in 1.13.2; bound 65535, bytes per slot 17 -> 18); the A/B of the hot-path cost of `_stamp[i] === _epoch` against the old `_occ[i] === 1` is still pending (STATISTICAL tier, not measured) |
-| **P2** | BitSet summary-guided clear: O(W) -> O(non-empty words + summary) | `O1.js:3849-3855` (`clear()` fills `_w`, `_s1`, `_s2`, `_s3`) | tiny | none |
+| **P1** | CuckooMap stamped clear: O(capacity) -> epoch-bump (O(1) per call; one O(capacity) refill per 65535 clears) | as proposed at 1.11.1 (`_occ` Uint8 column filled by `clear()`); both replaced by a `Uint16Array` `_stamp` column + `_epoch` field (see the P1 section) | tiny | LANDED at 81be17b (2026-12-08); stamp column narrowed to `Uint16Array` at 38e26e4 (unit B1-U16, 2026-12-09; both released in 1.13.2; bound 65535, bytes per slot 17 -> 18); the A/B of the hot-path cost of `_stamp[i] === _epoch` against the old `_occ[i] === 1` is still pending (STATISTICAL tier, not measured) |
+| **P2** | BitSet summary-guided clear: O(W) -> O(non-empty words + summary) | `O1.js:3955-3961` (`clear()` fills `_w`, `_s1`, `_s2`, `_s3`) | tiny | none |
 | **P3** | Cache-tier disclosure curve: random-key ns/op per member and size, labelled by memory tier | witness output + benchmark v3 tier labels | small | SETTLED 2026-12-08 (maintainer): keep "witnesses its constant", add ONE scoped disclosure |
 
 ### P1 -- CuckooMap stamped clear
@@ -866,9 +866,9 @@ reproduces it under `quiet-lock.mjs`.
   - torture 0 B/op: 43 lanes (was 41), new 'CuckooMap clear' (it crosses the wrap) and 'CuckooMap
     clear wrap', and a must-fail control, step 9 of `npm run torture:controls`
     (`LITE_O1_TORTURE_BREAK=cuck-clear`);
-  - the O(1) `clear()` witness did NOT land: `npm run witness` (`test/witness.mjs`) has no CuckooMap
+  - the epoch-bump `clear()` witness (O(1) per call; one O(capacity) refill per 65535 clears) did NOT land: `npm run witness` (`test/witness.mjs`) has no CuckooMap
     `clear()` lane, and CuckooMap is not in the benchmark kit's clear()-invariance witness set
-    (`CLEAR_WITNESS` in `benchmark/Matrix.mjs`: SparseSet, RingDeque, RandomSet, RingLog). The O(1) claim is
+    (`CLEAR_WITNESS` in `benchmark/Matrix.mjs`: SparseSet, RingDeque, RandomSet, RingLog). The per-call O(1) claim is
     gated by the stamp test (a non-wrap clear writes zero slots and moves the epoch by exactly 1)
     and by the two torture lanes. The existing set / get / has witnesses are unchanged.
 - Also changed with it: `npm run budget` limits raised on purpose (`has` 292 -> 353, `delete` 198
@@ -906,7 +906,7 @@ Original proposal (history):
 ### P3 -- cache-tier disclosure curve
 
 - Status: LANDED in `bafa2ec` (unit B2-cachetier, 2026-12-08): the tool `benchmark/CacheTier.mjs`
-  (`npm run bench:tiers`, repo-only), its deterministic gate `test/CacheTier.test.js` (68 cases in
+  (`npm run bench:tiers`, repo-only), its deterministic gate `test/CacheTier.test.js` (69 cases in
   `npm test`, no timing threshold) and the disclosure in README / llms.txt. Unit B2-table then
   published the measured table (README "What the witness does not show: memory tiers" and
   llms.txt: two curves from one run on 2026-12-08, the host judged QUIET by `quiet-lock.mjs` at
@@ -924,7 +924,7 @@ Original proposal (history):
 
 ---
 
-## 10. Research intake (2026-10-20) -- BitSet's summary beyond lite-o1  [PROPOSED, not scheduled]
+## 10. Research intake (2026-10-20) -- BitSet's summary beyond lite-o1  [Q1 held for a consumer (Q-CLEAR, PHASE C); nothing scheduled]
 
 **Source:** `../Research/BITWISE_RESEARCH.md` section 10 (a maintainer Q&A after 1.11.2). The
 roster stays CLOSED at twenty-one. The only lite-o1 item below is a DECISION; everything else
@@ -937,6 +937,8 @@ lands in sibling packages.
 | -- | per-value summary index, Morton dirty bitset, 32-way min pyramid | BITWISE 10.2 H / I / J | hold, no consumer |
 
 ### Q1 -- BitSet clear-bit search
+
+- **Ruling (B4, 2026-12-06):** Q1 / Q4 (`firstClear` / `nextClear`) stay consumer-gated, PHASE C (Q-CLEAR A). Text: `.handoff/archive/1.13.0/PROPOSAL-bitset.md` section 7 (Q-CLEAR).
 
 - **Why it comes up:** FastBit1024 `acquire()` already returns the lowest free slot up to
   1,024. BitSet (up to 2^25) only finds SET bits. Nothing in the suite finds the lowest free
@@ -958,7 +960,7 @@ lands in sibling packages.
 
 ---
 
-## 11. Research intake (2026-11-01) -- BitSet borrows from FastBit1024 / StratifiedBitset  [PROPOSED, not scheduled]
+## 11. Research intake (2026-11-01) -- BitSet borrows from FastBit1024 / StratifiedBitset  [Q2 + Q3 LANDED 1.13.0 (B6a); P4-P6 OPEN, queued in B5 (READY, not started); Q4 held; B6b copy/clone + ranges + image later MINOR (READY, not started)]
 
 **Source:** a maintainer-supplied outside review, checked against `O1.js` at 1.11.3 and
 `../LiteFastBit32/FastBit32.js` (verification notes: `../LiteLogLogN/RESEARCH.md` section 15). The
@@ -969,11 +971,11 @@ a decision. Sequencing as section 9 (lite-signal 1.6.0 first).
 (c78f371 + 855604a). P4-P6 are still not scheduled: they are B5 (a patch after B6a, Q-ORDER / Q-RELMAP).
 Q3 (the 2026-11-12 "BitSet counting forms" note below) is also released in 1.13.0; Q4 stays held (Q-CLEAR).
 
-| id | item | where (checked 2026-11-01 at 1.11.3; O1.js line numbers re-pinned 2026-12-07 at HEAD 855604a) | size | SETTLE FIRST |
+| id | item | where (checked 2026-11-01 at 1.11.3; O1.js line numbers re-pinned 2026-12-11 at 8837c66 / 047d36ab) | size | SETTLE FIRST |
 | --- | --- | --- | --- | --- |
-| **P4** | `_s4` root scalar over `_s3` (FastBit1024 `_active` parity) | `_firstWordFrom` top loop `O1.js:4272`; `_markNonEmpty` / `_markEmpty` `:4210-4236`; `_rebuildSummary` `:4334` | tiny | none |
-| **P5** | O(1) `size` via an `_n` counter (FastBit1024 `_n` parity) | `get size()` `:3787`; `set` / `unset` / `toggle` `:3810-3872`; bulk ops `:3946-3994` | small | the `set` hot-path cost (A/B, STATISTICAL tier) |
-| **P6** | summary-guided bulk ops: `and` / `andNot` walk this set's non-empty words, `or` / `xor` walk the other's, summaries patched incrementally | `:3946-3994`, `_rebuildSummary` `:4334` | medium | worth it only for sparse operands; same worst case |
+| **P4** | `_s4` root scalar over `_s3` (FastBit1024 `_active` parity) | `_firstWordFrom` top loop `O1.js:4378`; `_markNonEmpty` / `_markEmpty` `:4316-4342`; `_rebuildSummary` `:4440-4446` | tiny | none |
+| **P5** | O(1) `size` via an `_n` counter (FastBit1024 `_n` parity) | `get size()` `:3893`; `set` / `unset` / `toggle` `:3916-3978`; bulk ops `:4052-4101` | small | the `set` hot-path cost (A/B, STATISTICAL tier) |
+| **P6** | summary-guided bulk ops: `and` / `andNot` walk this set's non-empty words, `or` / `xor` walk the other's, summaries patched incrementally | `:4052-4101`, `_rebuildSummary` `:4440-4446` | medium | worth it only for sparse operands; same worst case |
 | **Q2** | `lastSet()` / `prevSet(from)`: the mirror of firstSet / nextSet (FastBit32 `prevSetBit` parity) | new methods | small | **RULED 2026-12-06 (Q-REV), RELEASED 1.13.0 (2026-12-07; c78f371 + 855604a)** (was: maintainer decision) |
 
 ### P4 -- a one-word root over `_s3`
@@ -1030,19 +1032,19 @@ MIT (c) Zahary Shinikchiev <shinikchiev@yahoo.com>
 Float32Array, Uint32Array, Uint16Array and Int32Array, each called as `(a, lo, hi, x)` on a sub-range:
 lowerBound / upperBound in a branchless and a branchy form, lowerBoundHint (gallops from the previous
 answer; coherent query streams only), segment (upper - 1), nearest (tie -> lower index), and cold
-assertRange / assertSorted. Status: 1.0.0 NOT released yet (its P3: the STATISTICAL A/B and a week of
-green nightly CI come first). Inventory and plan: ../LiteBisect/ROADMAP.md sections 2 and 8 (P2 adoption).
+assertRange / assertSorted. Status: 1.0.0 and 1.1.0 are on npm (versions: 0.0.0-stage, 1.0.0, 1.1.0; time.modified
+2026-11-24T22:56:29.555Z; npm registry, checked 2026-12-11). The note above was written before the release. Inventory and plan: ../LiteBisect/ROADMAP.md sections 2 and 8 (P2 adoption).
 
 Sites here (LiteBisect inventory 2026-11-10; re-checked 2026-11-12):
-- RankSelect.select1 (O1.js:5726-5733): upper bound on a Uint32Array, with a linear scan in front for hi - lo <= 16.
+- RankSelect.select1 (O1.js:5892-5899, re-pinned 2026-12-11 at 8837c66): upper bound on a Uint32Array, with a linear scan in front for hi - lo <= 16.
   Fit: upperBoundBranchlessU32. LiteBisect dropped its own linear front (its R-1 measured the length
   switch SLOWER at n = 1..8); drop this one only after this package's own A/B.
-- RankSelect.select0 (O1.js:5779-5785): a computed key. No fit.
-- EliasFano.nextGEQ (O1.js:6023): reads through `_readLow(i)`, not a plain array. No fit (LiteBisect R-6).
+- RankSelect.select0 (O1.js:5945-5952, re-pinned 2026-12-11): a computed key. No fit.
+- EliasFano.nextGEQ (O1.js:6207-6210, re-pinned 2026-12-11): reads through `_readLow(i)`, not a plain array. No fit (LiteBisect R-6).
 
 Rules if this is ever picked up:
 - Adoption is this package's own reviewed change, with its own A/B that times the consumer, not the
-  search alone (LiteBisect LEDGER law 1). Start only after lite-bisect 1.0 is on npm.
+  search alone (LiteBisect LEDGER law 1). The start condition "lite-bisect 1.0 is on npm" is met (checked 2026-12-11); the maintainer decision below is still open.
 - Suite law: zero runtime deps. Using lite-bisect at runtime needs a maintainer decision first
   (peerDependency, or a copied kernel pinned by sha); ask before adding it.
 - A site whose result feeds a write (splice / copyWithin) stays branchy unless measured: LiteBisect's

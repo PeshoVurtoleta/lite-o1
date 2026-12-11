@@ -34,7 +34,9 @@ throughput anchor with seven more axes a real consumer feels:
   fixed-cap sparse tax (bytes/live @0.25 / @1.0) make the trade-offs one glance.
 - D4 Cache behaviour -- a PORTABLE PROXY (dense-iter vs random-lookup + stride
   sweep), labelled PROXY (no native perf counters, no perf-stat shell-out). (Bench v3)
-  each working-set point carries a NOMINAL cache-tier band.
+  each working-set point carries a NOMINAL cache-tier band. `benchmark/CacheTier.mjs` is the separate
+  measured cache-tier curve (REPORTED: gates nothing; labels read from the host; `npm run bench:tiers`),
+  and the nominal bands stay so results compare across machines.
 - D5 Bundle size + tree-shaking -- esbuild min + gzip, single import << all import.
 - D6 GC pressure -- the 0 B/op gate as a measured curve over n = 1e3..1e6.
 - D7 Scalability across key types + load factors.
