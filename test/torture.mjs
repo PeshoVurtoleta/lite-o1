@@ -637,13 +637,15 @@ async function main() {
     // with the throw armed: wtFn on id 1 schedules 4 at delay 0 (a live delay-0 reschedule DURING
     // the failed drain -> the restore's live-prepend branch) and throws the module-scope sentinel;
     // the lane's catch accepts only that identity (or the wheel-throw arm's Error) and rethrows
-    // anything else. The restore must re-link the un-fired remainder [2, 3] at the FRONT of the
-    // real due list, ahead of 4, so the re-drain (throw disarmed, wtFn records ids into WT) fires
-    // exactly [2, 3, 4] and leaves size 0; else a cold `[torture] <lane>` RangeError. Then
-    // advance(1) must be legal. ONE hoisted wtFn serves both drains of all three wheels, so each
-    // wheel's drainDue fn call site sees at most 4 targets (phase-1 noop, the rolling re-arm, the
-    // 2b noop, wtFn). WT is an Int32Array (Smi slots only): [0] throw armed, [1] fired count,
-    // [2..7] fired ids in order.
+    // anything else. The armed drain must THROW: a step-local `caught` (a Smi set in the catch)
+    // must read exactly 1, so an engine that swallows the callback error (and fires 2, 3, 4 in the
+    // same drain) fails the lane. The restore must re-link the un-fired remainder [2, 3] at the
+    // FRONT of the real due list, ahead of 4, so the re-drain (throw disarmed, wtFn records ids
+    // into WT) fires exactly [2, 3, 4] and leaves size 0; else a cold `[torture] <lane>`
+    // RangeError. Then advance(1) must be legal. ONE hoisted wtFn serves both drains of all three
+    // wheels, so each wheel's drainDue fn call site sees at most 4 targets (phase-1 noop, the
+    // rolling re-arm, the 2b noop, wtFn). WT is an Int32Array (Smi slots only): [0] throw armed,
+    // [1] fired count, [2..7] fired ids in order.
     const WT = new Int32Array(8);
     const wtFn = (id, wheel) => {
         if (WT[0] === 1 && id === 1) {
@@ -657,26 +659,32 @@ async function main() {
         WT[1] = n + 1;
     };
     const wtIsArm = (e) => BREAK_WHEEL_THROW && e instanceof Error && e.message === WHEEL_THROW_BREAK_MSG;
-    const wtFail = (lane, wheel) => {
-        throw new RangeError('[torture] ' + lane + ': after a throw on id 1 (+ schedule(4, 0)) the re-drain fired ' +
+    const wtFail = (lane, wheel, caught) => {
+        throw new RangeError('[torture] ' + lane + ': after a throw on id 1 (+ schedule(4, 0)) the drain threw ' +
+            caught + ' time(s) and the re-drain fired ' +
             Array.from(WT.subarray(2, 2 + Math.min(WT[1], 6))).join(',') + ' (count ' + WT[1] + ') with size ' +
-            wheel.size + ' -- expected 2,3,4 and size 0 (the un-fired remainder must be restored at the front)');
+            wheel.size + ' -- expected 1 throw, then 2,3,4 and size 0 (the callback error must propagate and the ' +
+            'un-fired remainder must be restored at the front)');
     };
     const twt = new TimerWheel(16, 8, 16);
     const twtStep = () => {
         twt.schedule(1, 0);
         twt.schedule(2, 0);
         twt.schedule(3, 0);
+        let caught = 0;                  // step-local Smi: the armed drain must throw exactly once
         WT[0] = 1;
         WT[1] = 0;
         try {
             twt.drainDue(wtFn);
         } catch (e) {
             if (e !== WHEEL_THROW_SENTINEL && !wtIsArm(e)) throw e;
+            caught = 1;
         }
         WT[0] = 0;
         twt.drainDue(wtFn);
-        if (WT[1] !== 3 || WT[2] !== 2 || WT[3] !== 3 || WT[4] !== 4 || twt.size !== 0) wtFail('TimerWheel throw', twt);
+        if (caught !== 1 || WT[1] !== 3 || WT[2] !== 2 || WT[3] !== 3 || WT[4] !== 4 || twt.size !== 0) {
+            wtFail('TimerWheel throw', twt, caught);
+        }
         twt.advance(1);
     };
     const twtAllocRes = allocLane('TimerWheel throw', twtStep, 20000);
@@ -713,16 +721,20 @@ async function main() {
         htwt.schedule(1, 0);
         htwt.schedule(2, 0);
         htwt.schedule(3, 0);
+        let caught = 0;                  // step-local Smi: the armed drain must throw exactly once
         WT[0] = 1;
         WT[1] = 0;
         try {
             htwt.drainDue(wtFn);
         } catch (e) {
             if (e !== WHEEL_THROW_SENTINEL && !wtIsArm(e)) throw e;
+            caught = 1;
         }
         WT[0] = 0;
         htwt.drainDue(wtFn);
-        if (WT[1] !== 3 || WT[2] !== 2 || WT[3] !== 3 || WT[4] !== 4 || htwt.size !== 0) wtFail('HierarchicalTimerWheel throw', htwt);
+        if (caught !== 1 || WT[1] !== 3 || WT[2] !== 2 || WT[3] !== 3 || WT[4] !== 4 || htwt.size !== 0) {
+            wtFail('HierarchicalTimerWheel throw', htwt, caught);
+        }
         htwt.advance(1);
     };
     const htwtAllocRes = allocLane('HierarchicalTimerWheel throw', htwtStep, 20000);
@@ -785,7 +797,10 @@ async function main() {
     //                           step writes `_epoch = 0xffff` (the last legal epoch, a Smi on
     //                           every engine) UPWARD and only while size === 0 (stale stamps stay
     //                           below the epoch, no live entry is orphaned), then set(k, k);
-    //                           clear() refills + restarts. Hit: `_epoch === 1`, size 0, k absent.
+    //                           clear() refills + restarts. Hit: the previous step's key reads
+    //                           dead once the seam is back at 0xffff (its 0xffff stamp was zeroed
+    //                           by the refill; a dropped refill revives it), then `_epoch === 1`,
+    //                           size 0, k absent.
     // The hit counters are Smi (bounded far below 2^30) and are pinned EXACTLY in the parent's
     // verdict, beside the final epoch of the 'CuckooMap clear' map: 1 + (900000 mod 65535) = 48046.
     // The scav child drives the same steps a different number of times and never reaches the
@@ -805,13 +820,20 @@ async function main() {
 
     const cuckWrap = new CuckooMap(64);
     let cwk = 0;
+    let cwPrev = 0;                      // the previous step's key (Smi; 0 is never set on a fresh map)
     let cuWrapHit = 0;
     const cuckWrapStep = () => {
         cwk = (cwk + 1) & 1023;
         if (cuckWrap.size === 0) cuckWrap._epoch = CUCK_EPOCH_MAX; // the seam: upward, empty map only
+        // The previous step stamped cwPrev's slot 0xffff, then cleared through the wrap branch.
+        // The refill zeroed that stamp, so with the seam back at 0xffff it must read dead.
+        const prevDead = !cuckWrap.has(cwPrev);
         cuckWrap.set(cwk, cwk);
         cuckWrap.clear();                // wrap branch: stamp refill + restart at epoch 1
-        if (cuckWrap._epoch === 1 && cuckWrap.size === 0 && !cuckWrap.has(cwk)) cuWrapHit = (cuWrapHit + 1) | 0;
+        if (prevDead && cuckWrap._epoch === 1 && cuckWrap.size === 0 && !cuckWrap.has(cwk)) {
+            cuWrapHit = (cuWrapHit + 1) | 0;
+        }
+        cwPrev = cwk;
         if (BREAK_CUCK_CLEAR) brkSink.push({ v: cwk }); // cuck-clear arm: retained per-op alloc
     };
     const cuckWrapAllocRes = allocLane('CuckooMap clear wrap', cuckWrapStep, 100000);
@@ -988,8 +1010,8 @@ async function main() {
     // prevSet(n-1) and lastSet() both start in the last _s3 word and reach _s3[0] through the TOP
     // LOOP, then descend through `_s2[31] | 0`, `_s1[1023] | 0` and `_w[32767] | 0`. Its proven
     // teeth are the FINAL-word `| 0` in lastSet / prevSet (a dropped one fails the scav child here);
-    // a dropped `| 0` at a _lastWordTo summary read is an equivalent mutant on Node v26.8.2
-    // (_bitsetMsb32 is inlined into _lastWordTo there, so the raw word never crosses a call).
+    // a dropped `| 0` at a _lastWordTo summary read is not detectable by this child with default
+    // inlining (_bitsetMsb32 is inlined into _lastWordTo, so the raw word never crosses a call).
     const REV21 = 1 << 21;
     const rev21 = new BitSet(REV21);
     rev21.set(1048575);
@@ -1082,16 +1104,20 @@ async function main() {
         ctwt.schedule(1, 0);
         ctwt.schedule(2, 0);
         ctwt.schedule(3, 0);
+        let caught = 0;                  // step-local Smi: the armed drain must throw exactly once
         WT[0] = 1;
         WT[1] = 0;
         try {
             ctwt.drainDue(wtFn);
         } catch (e) {
             if (e !== WHEEL_THROW_SENTINEL && !wtIsArm(e)) throw e;
+            caught = 1;
         }
         WT[0] = 0;
         ctwt.drainDue(wtFn);
-        if (WT[1] !== 3 || WT[2] !== 2 || WT[3] !== 3 || WT[4] !== 4 || ctwt.size !== 0) wtFail('CoarseTimerWheel throw', ctwt);
+        if (caught !== 1 || WT[1] !== 3 || WT[2] !== 2 || WT[3] !== 3 || WT[4] !== 4 || ctwt.size !== 0) {
+            wtFail('CoarseTimerWheel throw', ctwt, caught);
+        }
         ctwt.advance(1);
     };
     const ctwtAllocRes = allocLane('CoarseTimerWheel throw', ctwtStep, 20000);
@@ -1331,14 +1357,18 @@ async function main() {
     }
 
     // ---- phase 2b: GC budget over a long hot run --------------------------
-    // Settle BEFORE the window opens. Phase 2a runs for hundreds of ms without one event-loop
-    // turn, so V8 foreground tasks queued since then have not run yet. gc() + one awaited
-    // macrotask drains them HERE, so none of them first runs at the window's trailing await and
-    // finalizes a major GC inside the maxMajor-0 window.
+    // Settle BEFORE the window opens -- a DEFENSIVE step, not the fix. Phase 2a runs for hundreds
+    // of ms without one event-loop turn; gc() + one awaited macrotask gives any V8 foreground task
+    // queued since then a turn HERE instead of at the window's trailing await. The 2026-12-06
+    // diagnosis did not observe that as the cause of the in-window major GC: with this step dropped
+    // the window passed 2/2, while gc() + this settle alone (harness still boxing) failed 1/30. The
+    // fix is the HARNESS RULE below; this step only removes one more candidate.
     globalThis.gc();
     await new Promise((r) => setTimeout(r, 50));
     // HARNESS RULE for this window: the harness itself must not allocate between start() and
-    // summary(). 2026-12-06 finding: a closure accumulator (SINK) that left int32 boxed a
+    // summary() beyond the periodic heap sample (process.memoryUsage() allocates its result
+    // object once per 8192 iterations -- a fixed, small, disclosed cost; nothing per iteration).
+    // 2026-12-06 finding: a closure accumulator (SINK) that left int32 boxed a
     // HeapNumber on every `+=`; those scavenges, not the code under test, let V8 start an
     // incremental mark that finalized in-window. Accumulate as int32 (`SINK = (SINK + x) | 0`)
     // and keep temporaries int32 (Math.imul, never a double product). maxMajor stays 0; the
@@ -1670,9 +1700,10 @@ async function main() {
 
     // ---- phase 2e: scavenge-count lanes (SPEC-A4 S2, F3) --------------------
     // Spawn this file as `--scav-child` under a pinned 1 MB semi-space (see phase 2a-scav) and
-    // gate the MAX of each lane's two window counts (A-8). Fail closed on EVERY unverified state: timeout, spawn error, non-zero exit
-    // or signal, a missing SCAVDONE, a non-integer count, a duplicate / missing / unknown lane
-    // (the child's lane set must equal this run's allocLane set), or a blind box control.
+    // gate the MAX of each lane's two window counts (A-8). Fail closed on EVERY unverified state:
+    // timeout, spawn error, non-zero exit or signal, a missing SCAVDONE, a non-integer count, a
+    // duplicate / missing / unknown lane (the child's lane set must equal this run's allocLane
+    // set), or a blind box control.
     // Resolution: one minor GC ~= 1 MiB of young allocation, so a 1e6-call window resolves
     // ~1 B/op per GC; BitSet or (2e3 iterations -> a 2e4-call window) is COARSE, ~52 B/op per GC.
     // SCAV_KNOWN (S6): a lane that reads > SCAV_LIMIT on UNMODIFIED library code is a possible
@@ -1730,7 +1761,7 @@ async function main() {
     let scavPer = '';
     for (const l of LANES) {
         const win = l.iters * SCAV_WINDOW_X;
-        const known = SCAV_KNOWN[l.name];
+        const known = Object.hasOwn(SCAV_KNOWN, l.name) ? SCAV_KNOWN[l.name] : undefined;
         if (!scavCount.has(l.name)) { scavFail.push('scav ' + l.name + ': missing count'); continue; }
         const w = scavCount.get(l.name);
         const n = w[0] > w[1] ? w[0] : w[1];
