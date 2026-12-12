@@ -230,10 +230,10 @@ subtree size). Path halving + union by size => near-O(1) AMORTIZED `find` /
 - Your elements are not integers in a fixed, bounded `[0, n)` -- it eagerly
   allocates two `n`-sized `Uint32Array` columns at construction (watch the memory
   axis for very large `n`).
-- You are on a strict per-op WORST-CASE budget: a single `find` is O(depth) worst
-  case (amortized alpha(n), not worst-case O(1)). Read the amortized bar, and note
-  that `reset()` and `forEachRoots()` / `roots()` are O(n) full-scan primitives,
-  not per-op hot paths.
+- You are on a strict per-op WORST-CASE budget: a single `find` is worst-case
+  O(log n), at most 31 links (amortized alpha(n), not worst-case O(1)). Read the
+  amortized bar, and note that `reset()` and `forEachRoots()` / `roots()` are O(n)
+  full-scan primitives, not per-op hot paths.
 
 **Measure it:** `npm run witness` -- UnionFind amortized-find flatness `>= 0.70`
 across `[1e3..1e5]` while a naive disjoint-set foil (no path compression, no
@@ -441,6 +441,8 @@ algorithm.
 - You are on a strict per-op WORST-CASE budget: a single `extractMin` is O(gap) worst
   case when the cursor must jump across a long run of empty buckets (amortized O(1)) --
   read the MAX-single-op line the witness prints, not just the flat amortized curve.
+  If every insert is within k of the cursor (Dial with edge weights in [0, k]), the gap
+  is bounded: a single `extractMin` scans at most k + 1 buckets.
 - Keys are strings, objects, or sparse integers over a huge / unbounded domain -- the
   `sparse` array is universe-sized; the same SparseSet caveat applies.
 

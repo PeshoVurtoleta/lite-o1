@@ -1,6 +1,6 @@
 # 0013 -- BucketQueue (Dial): an amortized-O(1) MONOTONE integer priority queue over private key columns + a STATIC per-priority bucket array, the monotone-cursor invariant, an O(1) clear over static buckets via the dense cross-check, a FIFO within-bucket tie-break, priorityOf(absent) = -1, and a binary-heap O(log n) witness foil
 
-Status: accepted (v0.8.0)
+Status: accepted (v0.8.0); amended 2026-12-12 (Dial scan bound) -- see Amendment below
 
 ## Context
 
@@ -181,3 +181,16 @@ throughput lead, not a foil collapse). The witness also prints the MAX single-op
   static bucket columns. The O(ceiling) bucket space is the honest price of the O(1)
   bucketed frontier (a documented co-headline): the queue wins over a heap precisely
   when C is small enough that this space is cheap.
+
+## Amendment (2026-12-12): the scan bound of a Dial workload
+
+The O(gap) worst case above stands for arbitrary inserts. It has a tighter form when every
+insert is within k of the cursor (`p <= cursor + k` at insert time; Dial's algorithm with
+integer edge weights in [0, k]). Between `clear()` calls the cursor never rewinds
+(`clear()` also empties the queue) and `decreaseKey` only lowers a priority, so every live
+priority stays in `[cursor, cursor + k]`: a single `extractMin` scans at most k + 1 buckets.
+No code changed.
+
+- Gate (DETERMINISTIC, `npm test`): `test/BucketQueueDialBound.test.js` counts the buckets each
+  `extractMin` examines. A path graph with every weight k reaches k + 1 exactly, and weights
+  of 2k break the bound for k.

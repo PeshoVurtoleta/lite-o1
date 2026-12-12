@@ -12,7 +12,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the tool measures. A stale stamp fails `--gate-only` (exit 1) and is a `WARN` on the full run and under
   `--report` (exit code unchanged); a missing or malformed stamp is `NO-VERDICT` (exit 2), and `--gate-only` with
   `--report` is refused (exit 2). README and llms.txt describe it. No `O1.js` change.
-- `npm test`: 1163 / 1163 (was 1153 at 1.13.3).
+- New `test/UnionFindDepthBound.test.js`: every sampled tree depth stays <= floor(log2 n) under seeded random
+  unions, with and without interleaved finds, and the binomial build reaches depth k exactly at n = 2^k for k = 1..20.
+- New `test/WindowFoldCombineBound.test.js`: at most 2 combines per `push` and 1 per `evict` (`WindowFold`,
+  `WindowFoldUint32`), and 2 per `WindowFoldUint32.query`; each maximum is reached, never exceeded.
+- New `test/BucketQueueDialBound.test.js`: Dial on `BucketQueue` equals a naive Dijkstra, and 0-1 BFS on
+  `RingDeque` for weights {0, 1}; with every insert within k of the cursor, an `extractMin` examines at most
+  k + 1 buckets, and a path graph reaches k + 1.
+- `npm test`: 1184 / 1184 (was 1153 at 1.13.3).
+
+### Docs
+
+- UnionFind: a single `find` is worst-case O(log n), at most 31 links (README, llms.txt, GUIDE.md, ADR 0007
+  amendment; was "O(depth)"). The amortized alpha(n) guarantee is unchanged.
+- BucketQueue: the Dial scan bound (at most k + 1 buckets per `extractMin` when every insert is within k of the
+  cursor) is stated in llms.txt, GUIDE.md and an ADR 0013 amendment.
+- README: the `o1` budget stamp names the `O1.js` the limits apply to.
 
 ## [1.13.3] - 2026-12-10
 

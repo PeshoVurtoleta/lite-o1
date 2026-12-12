@@ -280,8 +280,9 @@ Hot surface (all O(1)-AMORTIZED, zero allocation):
                          by protocol (like [Symbol.iterator]) -- OUT of zero-alloc
                          claims. Use forEachRoots for the alloc-free scan.
 
-Amortized honesty: a single find is NOT worst-case O(1) -- an adversarial
-pre-halving chain is O(depth). The guarantee is AMORTIZED alpha(n); the witness
+Amortized honesty: a single find is NOT worst-case O(1) -- it is worst-case
+O(log n): union by size keeps every depth <= floor(log2 n), at most 31 links at
+the 2^32-1 cap. The guarantee is AMORTIZED alpha(n); the witness
 reports amortized throughput staying flat while a no-compression / no-union-by-size
 foil (a degenerate chain) collapses.
 
@@ -583,8 +584,9 @@ decreaseKey(k, newPrio) with newPrio < cursor, both THROW [lite-o1] (fail-closed
 byte-identical no-op before the throw). Because the cursor only moves forward, its total
 travel across a full drain is <= ceiling+1, so the per-extractMin bucket scan amortizes to
 O(1) even though a single extractMin is O(gap) worst-case (the amortized-not-worst-case
-honesty, like MonoDeque / UnionFind). Guards use `>=` (p >= ceiling+1) / `<` (p < cursor)
-/ `===` (n === capacity), all fail-closed.
+honesty, like MonoDeque / UnionFind). Dial / max-delta bound: when every insert is
+within k of the cursor (p <= cursor + k), a single extractMin scans at most k + 1 buckets.
+Guards use `>=` (p >= ceiling+1) / `<` (p < cursor) / `===` (n === capacity), all fail-closed.
 
 Key / priority model: keys integer [0, universe); priorities integer [0, ceiling]. Both
 guards are typeof-first (`typeof x !== 'number' || (x >>> 0) !== x || x >= bound`) so a
@@ -1593,7 +1595,7 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 
 ## Scripts
 
-- npm test           -- 1163 node:test cases (contract + boundary + differential fuzz).
+- npm test           -- 1184 node:test cases (contract + boundary + differential fuzz).
 - npm run test:types -- tsc --noEmit against O1.d.ts.
 - npm run torture    -- lite-leak + lite-gc-profiler: 0 B/op, 0 major GC, leak-free, plus a
                         scavenge-count lane (max of two windows <= 2 minor GCs; 46 lanes; WindowFoldMinFracPre
@@ -1611,8 +1613,8 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
                         drivers in test/budget/, maxima in test/budget/limits.json, node
                         v26.8.2 only, NOT in verify; exit 2 NO-VERDICT is never a pass);
                         must-fail controls: mutant OVER, limit-1 OVER, wrong node NO-VERDICT.
-                        limits.json "o1" = sha256/8 of the measured O1.js: stale fails
-                        --gate-only (exit 1), WARN on the full run.
+                        limits.json "o1" = sha256/8 of the O1.js the limits apply to:
+                        stale fails --gate-only (exit 1), WARN on the full run.
 - npm run bench:tiers -- cache-tier curve (repo-only benchmark/CacheTier.mjs, not in the
                         published package; REPORTED, gates nothing, NOT part of verify).
 - npm run audit:import -- import side-effect audit of O1.js (repo-only test/audit/import.mjs;

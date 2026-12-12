@@ -1,6 +1,6 @@
 # 0007 -- UnionFind: path halving + union by size, honest O(n) reset/forEachRoots, 2^32-1 ceiling
 
-Status: accepted (v0.3.0)
+Status: accepted (v0.3.0); single-find bound sharpened 2026-12-12 -- see the last Amendment
 
 ## Context
 
@@ -39,7 +39,8 @@ never scanned. `union` returns `true` iff it actually merged (the two were in
 different components), `false` if already joined.
 
 **AMORTIZED honesty is stated everywhere.** A single `find` is NOT worst-case
-O(1): an adversarial pre-halving chain is O(depth). The guarantee is amortized
+O(1): it is worst-case O(log n), at most 31 links (union by size bounds the depth;
+see the Amendment of 2026-12-12 and ADR 0028, decision 2). The guarantee is amortized
 alpha(n). The witness proves it by pitting the flattened forest against a NAIVE
 disjoint-set foil (no compression, no union-by-size -> a degenerate chain, O(n)
 find) that collapses on the same sweep.
@@ -110,3 +111,18 @@ only (the mutator still fails closed, before any write, message unchanged).
 - `connected(valid, bad)` still path-halves a's own walk before returning `false`, the same
   as before; halving never changes a component, so it is not observable.
 - Valid-element behavior is byte-identical to 1.11.3 (parity-checked); `-0` is element 0.
+
+## Amendment (2026-12-12): the single-find bound is O(log n)
+
+The decision text used to say an adversarial pre-halving chain is "O(depth)". Union by size
+bounds that depth: a node's depth grows by one only when its tree is attached under a tree
+at least as large, so the component at least doubles each time and every depth is
+<= floor(log2 n). Path halving only shortens walks. A single `find` is therefore
+worst-case O(log n), at most 31 links at the 2^32-1 ceiling. The amortized alpha(n)
+guarantee is unchanged, and so is the code.
+
+- [ADR 0028](./0028-complexity-ladder.md), decision 2, counts the halving-loop steps on the
+  same extremal (binomial) build.
+- Gate (DETERMINISTIC, `npm test`): `test/UnionFindDepthBound.test.js` -- the binomial build
+  reaches depth k exactly at n = 2^k for k = 1..20, every depth sampled under seeded
+  random unions stays within floor(log2 n), and a foil without union by size exceeds it.
