@@ -2001,7 +2001,7 @@ WindowFoldUint32 is the BITWISE / MASKING window engine -- the sibling `WindowFo
 
 ## Testing
 
-**1153 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
+**1163 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
 
 ```bash
 npm test           # node:test cases (contract + boundary + differential fuzz)
@@ -2026,9 +2026,9 @@ depend on timing, so the gate is DETERMINISTIC, but only on that node: any other
 why it sits outside `verify`.
 
 Exit codes:
-- 0: every member is WITHIN, and every control held (with `--gate-only`, the gate alone passed);
-- 1: a length is OVER, or a control failed;
-- 2: `NO-VERDICT`, which never counts as a pass.
+- 0: every member is WITHIN, and every control held (with `--gate-only`, the gate and the `o1` stamp passed);
+- 1: a length is OVER, a control failed, or the `o1` stamp is stale under `--gate-only`;
+- 2: `NO-VERDICT`, which never counts as a pass (a missing or malformed `o1` stamp included), or bad arguments.
 
 After the gate, the controls must fail on purpose:
 - a mutant copy of `O1.js` with one extra statement in each member's first gated method must read OVER;
@@ -2036,11 +2036,15 @@ After the gate, the controls must fail on purpose:
 - a wrong `--node-version` must read `NO-VERDICT`.
 
 The limit-minus-one control turns every limit into an exact pin. A method that gets SHORTER also fails the run,
-until its limit is re-measured. The `o1` sha in `limits.json` records the build the limits were measured on; nothing checks it.
+until its limit is re-measured. The `o1` stamp in `limits.json` is the first 8 hex digits of the sha256 of the
+`O1.js` the limits were measured on. The tool compares it with the `O1.js` it measures: a stale stamp fails
+`--gate-only`, and prints a `WARN` on the full run and under `--report` without changing the exit code.
+`npm test` checks only the stamp's shape.
 
 Two flags help when iterating: `--gate-only` skips the controls, and `node test/budget/run.mjs --report`
-re-measures every length. Methods named `get` or `set` are not gated, because node compiles functions with those
-names itself and the tool cannot tell the two apart. Those methods are listed under `dropped` in `limits.json`.
+re-measures every length; the two cannot be combined (exit 2). Methods named `get` or `set` are not gated,
+because node compiles functions with those names itself and the tool cannot tell the two apart. Those methods
+are listed under `dropped` in `limits.json`.
 
 The same devDependency also provides `deopt-diff`, `ic-diff`, `inlining-budget-diff`, `allocation-diff`,
 `alloc-per-op`, `shape-diff` and `code-size-diff` (REPORTED-tier: engine changes run them before vs after as

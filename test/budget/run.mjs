@@ -7,7 +7,8 @@
 //   node test/budget/run.mjs --report     report mode: re-measure every gated length
 //
 // Exit: 2 if any member is NO-VERDICT (exit 2, no VERDICT line, exit/word disagreement, spawn
-// failure), else 1 if any member is OVER or any control did not fail as expected, else 0.
+// failure), else 1 if any member is OVER, any control did not fail as expected, or the o1 stamp is
+// stale under --gate-only, else 0. Bad arguments (unknown, or --gate-only with --report) exit 2.
 //
 // O1 STAMP (maintainer ruling S-1, 2026-12-11): limits.json "o1" must equal sha256/8 (the first 8
 // hex of the sha256 of the raw bytes) of the O1.js this tool measures. Match -> one

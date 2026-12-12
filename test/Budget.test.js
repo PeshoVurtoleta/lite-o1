@@ -1,6 +1,7 @@
 /**
  * A5 budget classifier (qa, SPEC-A5 A3 / A5): pure checks of test/budget/verdict.mjs and the
- * shape of test/budget/limits.json. Canned bytecode-budget stdout only -- no spawn, no fs writes.
+ * shape of test/budget/limits.json. Canned bytecode-budget stdout only -- no spawn, no fs writes
+ * (except the S-1 section, below).
  * The fixtures below are copied verbatim from real runs of node_modules/.bin/bytecode-budget
  * 1.0.0 on node v26.8.2 (SparseSet driver: gate WITHIN, gate add-1 OVER, --node-version v0.0.0;
  * a two-member probe driver that compiles SparseSet.add + RandomSet.add -> `2 match(es)`).

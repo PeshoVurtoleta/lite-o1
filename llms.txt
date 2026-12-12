@@ -1593,7 +1593,7 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 
 ## Scripts
 
-- npm test           -- 1153 node:test cases (contract + boundary + differential fuzz).
+- npm test           -- 1163 node:test cases (contract + boundary + differential fuzz).
 - npm run test:types -- tsc --noEmit against O1.d.ts.
 - npm run torture    -- lite-leak + lite-gc-profiler: 0 B/op, 0 major GC, leak-free, plus a
                         scavenge-count lane (max of two windows <= 2 minor GCs; 46 lanes; WindowFoldMinFracPre
@@ -1611,6 +1611,8 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
                         drivers in test/budget/, maxima in test/budget/limits.json, node
                         v26.8.2 only, NOT in verify; exit 2 NO-VERDICT is never a pass);
                         must-fail controls: mutant OVER, limit-1 OVER, wrong node NO-VERDICT.
+                        limits.json "o1" = sha256/8 of the measured O1.js: stale fails
+                        --gate-only (exit 1), WARN on the full run.
 - npm run bench:tiers -- cache-tier curve (repo-only benchmark/CacheTier.mjs, not in the
                         published package; REPORTED, gates nothing, NOT part of verify).
 - npm run audit:import -- import side-effect audit of O1.js (repo-only test/audit/import.mjs;

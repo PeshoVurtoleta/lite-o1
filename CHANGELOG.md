@@ -4,6 +4,16 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Tests
+
+- `npm run budget` (repo tooling): the `o1` stamp in `test/budget/limits.json` is now checked against the `O1.js`
+  the tool measures. A stale stamp fails `--gate-only` (exit 1) and is a `WARN` on the full run and under
+  `--report` (exit code unchanged); a missing or malformed stamp is `NO-VERDICT` (exit 2), and `--gate-only` with
+  `--report` is refused (exit 2). README and llms.txt describe it. No `O1.js` change.
+- `npm test`: 1163 / 1163 (was 1153 at 1.13.3).
+
 ## [1.13.3] - 2026-12-10
 
 Patch: the three timing wheels' `drainDue` throw contract and nested-drain guard (engine 06fadbb; tests 775b6be and
