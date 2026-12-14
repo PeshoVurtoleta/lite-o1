@@ -1039,3 +1039,46 @@ lastSet 4 / 5 / 5 / 37 at n = 1025 / 32769 / 2^20 + 1 / 2^25.
 **Earlier leads closed or moved:** section 15 relations = RELEASED 1.13.0; section 16.1 counts = RELEASED 1.13.0; section 14 L1 =
 keep forEach; 16.2-16.4 (copy / ranges / image) = B6b; ROADMAP Q1 / Q4 clear-bit search = held. Section 16.6
 (CIDF lane) landed earlier as A3 and is unchanged.
+
+---
+
+## 18. Knuth TAOCP 4A intake for BitSet (2026-12-14) -- no speedup; one recipe
+
+Source: Knuth, The Art of Computer Programming, Volume 4A (Combinatorial Algorithms, Part 1), section 7.1.3 "Bitwise
+tricks and techniques" and its answers, read by the lite-fastbit32 main session from the
+maintainer's PDF. Read: pages 134-169, 186-197 (exercises) and 587-600 (answers); NOT read: pages 170-185, and
+7.1.4 (BDDs) / 7.2 on. Ideas only, restated; nothing is copied. Nothing here is a PROPOSAL and no source file changed.
+Formula checks: none needed here. KN2 below is a sketch and was not run; the lite-fastbit32 and lite-loglogn intakes
+(their RESEARCH 24) hold the probes for the formulas they use.
+
+- **No faster kernel for BitSet.** `firstSet` / `nextSet` / `lastSet` / `prevSet` already use the rightmost-bit and
+  `clz32` forms. The book's other ways to find the top or bottom bit (masks, a de Bruijn multiply, Brodal's algorithm)
+  are for machines without such an instruction.
+- **The `forEach` ruling stands (section 17, Q-L1).** The remove-the-lowest-1 loop (formula 36) is the word-local rewrite
+  already refused there as a behaviour change. The book adds no new mechanism.
+- **Recipe KN2: reachability / transitive closure with one BitSet per node** (Algorithm R, page 159, which the book
+  states for at most 64 nodes in one word). Sketch on the current API, NOT RUN:
+  `u = todo.firstSet(); todo.unset(u); seen.set(u); todo.or(succ[u]); todo.andNot(seen)` until `todo` is empty.
+  - O(words) per reached node, and 0 B/op by construction (every call is in place). Uses: job and dependency graphs,
+    dirty propagation. lite-fastbit32 RESEARCH 24 has the one-word form.
+  - Docs at most: a README / GUIDE recipe with a tested snippet, if a consumer or a docs batch wants it.
+- **`firstClear` / `nextClear` stay held (Q-CLEAR).** The book works inside one word and has nothing on the second
+  summary they need.
+
+## 19. Knuth reading list intake (2026-12-14) -- one credit to fix, nothing to build
+
+Source: a list of 48 Knuth titles, checked against this package by the maintainer's Learning session. Not reviewed,
+not ruled. No source file changed.
+
+- **TO DO: the Reservoir credit is wrong.** The docs say "Vitter's Algorithm R". Vitter's own paper ("Random Sampling
+  with a Reservoir", 1985, https://www.cs.umd.edu/~samir/498/vitter.pdf) says Algorithm R is due to Alan Waterman.
+  Suggested wording: "Algorithm R (Alan Waterman; described by Vitter, 1985)". The algorithm does not change.
+  - Sites at 6a892ff (grep `vitter`, any case; node_modules and .handoff not searched): README.md:3, :20, :1962;
+    GUIDE.md:139; DEMO.md:83, :219; llms.txt:144, :1358; O1.js:6271 (comment); O1.d.ts:1099; package.json:5
+    (description); decisions/0026-reservoir.md:1; benchmark/Matrix.mjs:264; demo/index.html:569, :1524, :1540;
+    demo/kernels.mjs:1408; test/Reservoir.test.js:4; test/perf/PerfGate.test.mjs:2108.
+  - Leave CHANGELOG.md:580 as history. The `vitter` keyword (package.json:67) can stay: people search for it.
+  - O1.js is the main file, so even a comment edit changes its sha: do it in a unit that already touches O1.js.
+- **No new member and no speedup** from the rest of the list. Two volumes that are not on it look more useful, from
+  general knowledge and NOT read: Vol. 2 section 3.4 (random sampling, for Reservoir and AliasTable) and Vol. 3
+  (sorting and searching).

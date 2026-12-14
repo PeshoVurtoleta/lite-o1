@@ -1114,3 +1114,13 @@ Lessons to carry (lite-ring-buffer LEDGER, read it before the planner pass):
 
 Rules if this is ever picked up: new public surface, so a research burst + ruled PROPOSAL first (orchestrator rules).
 RingDeque and RingLog are a teaching pair: keep their bulk surfaces symmetric where the policies allow.
+
+---
+
+## Knuth TAOCP 4A intake for BitSet (note added 2026-12-14 from the lite-fastbit32 orchestrator; a LEAD, not a plan)
+
+RESEARCH.md section 18. No speedup and no new member for BitSet.
+
+- **KN2 (docs candidate): a reachability recipe**, one BitSet per graph node, on the existing in-place `or` / `andNot` /
+  `firstSet`. O(words) per reached node. README or GUIDE only, with a tested snippet, in a docs batch.
+- Unchanged: `forEach` (Q-L1) and the held clear-bit search (Q-CLEAR).
