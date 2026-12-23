@@ -1701,6 +1701,13 @@ The only cold branches are constructor validation and the `_oob` / `_full` throw
 
 The torture gate (`@zakkster/lite-leak` + `@zakkster/lite-gc-profiler`, run under `--expose-gc`) proves it: **0 B/op** on the add/has/delete hot path (per-call allocation measured to the sampling floor), **0 major GCs** and a max pause that is measured and REPORTED, not gated (a wall-clock pause is a timing), across a 2,000,000-op run, and 100 fill/clear cycles that leave the leak tracker at `size() = 0` (every tracked instance reclaimed -- proven non-vacuously by asserting the tracker held them first) with zero arrayBuffers growth (`clear()` allocates nothing; the reused set grows no backing store). `[Symbol.iterator]` is the one op that allocates -- a single iterator object per `for...of`, not per element -- so a per-frame hot loop uses `forEach`, which is allocation-free.
 
+The `forEach` / `drainDue` zeros in these tables are for a hoisted callback that V8 inlines. When
+one loop is given many different callbacks, V8 stops inlining the call, and a number outside V8's
+small-integer range is then passed as a heap number: one small allocation per call. For whole
+numbers that starts at 2^31 on 64-bit Node and at 2^30 on pointer-compressed V8 (the build type
+Chrome and Electron use). It is a property of the engine's call, not of the library: a plain loop
+without lite-o1 showed the same counts (checked on `CoarseTimerWheel.forEach`, 2026-11-18).
+
 **RingDeque** allocates its single `Float64Array` once, at construction:
 
 | Operation                        | Steady-state allocations |
@@ -2082,7 +2089,7 @@ distribution (p50..max, with + without forced GC), D2 amortized drift, D3 memory
 D4 cache behaviour (a labelled PORTABLE PROXY -- no native perf counters), D5 bundle
 size + tree-shaking, D6 GC pressure + allocation curve, D7 key-type + load-factor
 scaling, and D8 workload micro-benches -- **twenty-one members x 8 dimensions = 168 cells**.
-(The recorded D5 / D6 tables below are a snapshot of an earlier ten-member run; the
+(The recorded D3 / D5 / D6 tables below are a snapshot of an earlier ten-member run; the
 newer members refresh on the next `npm run bench`.)
 
 The suite is a full-rigor "Bench v2": strong (alloc-free) baselines, a 95% bootstrap
@@ -2093,15 +2100,15 @@ ADR [`0009`](./decisions/0009-benchmark-suite.md) and
 [`benchmark/METHODOLOGY.md`](./benchmark/METHODOLOGY.md) for the design and the settled calls.
 
 ```bash
-npm run bench          # run all 112 (member x dimension) cells, one child process each
+npm run bench          # run all 168 (member x dimension) cells, one child process each
 npm run bench:report   # the above, then render a zero-dep HTML report (hand-rolled SVG)
 npm run bench:tiers    # cache-tier curve: seq vs random keys per memory tier; REPORTED, gates nothing
                        #   -> benchmark/report.html (open it for the full charts + tables)
 ```
 
 Key deterministic results (machine-independent; latency / throughput numbers vary by
-host and live in the report; the figures below are from the run recorded in
-`benchmark/results.json`):
+host and live in the report; the D3 / D5 / D6 figures below are the ten-member snapshot named above, not
+the contents of your own `benchmark/results.json`, which each run rewrites):
 
 **D5 -- bundle size + tree-shaking** (esbuild minify + gzip). A single-member import
 drops the other nine; the all-member import is ~5.0 KB gzipped (5085 B):
@@ -2142,7 +2149,7 @@ with `npm run bench`.)
 | HierarchicalTimerWheel | 0            | ~50.8 (all minor GC)     |
 
 **0 major GC across all twenty-one.** The torture + perf gates are the authoritative
-zero-alloc proof and hold **0 B/op** per steady-state op for all twenty-one members (incl.
+zero-alloc proof and hold **0 B/op** per steady-state op on Node for all twenty-one members (incl.
 HierarchicalTimerWheel and BitSet). D6's coarse heap-delta sampler reads a 0-2 B/op rounding
 wobble on RingDeque / TimerWheel / HierarchicalTimerWheel (driver granularity, not a
 per-op allocation in the structure); HierarchicalTimerWheel's ~50.8 ms figure is

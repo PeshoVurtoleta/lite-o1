@@ -2,16 +2,13 @@
 
 A repo-only decision guide for the O(1) family: which member, reach-for / avoid,
 and how to measure the constant yourself. At v1.13.3 the family is STABLE at twenty-one
-members. The flowchart and the picker table cover all twenty-one; the per-member
-reach-for / avoid sections cover the first fifteen (SparseSet v0.1.0 through AliasTable
-v1.5.0). CoarseTimerWheel, WindowFold, RankSelect, EliasFano, Reservoir and
-WindowFoldUint32 have no member section yet: for them, read the README and `O1.d.ts`.
+members. The flowchart, the picker table and the per-member reach-for / avoid sections
+cover all twenty-one, SparseSet v0.1.0 through WindowFoldUint32 v1.11.0.
 It is NOT an API encyclopedia (that is the README + `O1.d.ts`); it answers "which
 member, and is my constant real?"
 
 Scope discipline (mirrors lite-lru's GUIDE): a decision flowchart + a picker table
-up top, then reach-for / avoid + measure-it per member (fifteen so far; see above). No
-re-documenting signatures.
+up top, then reach-for / avoid + measure-it per member. No re-documenting signatures.
 
 ---
 
@@ -777,13 +774,202 @@ cohort; the O(n) build + 2n typed-array space are the honest co-headline).
 
 ---
 
+### CoarseTimerWheel (v1.6.0)
+
+A tick-based timer wheel with a very long horizon that trades firing precision for a flat
+cost: 9 levels of 64 buckets, and a timer fires from the bucket it was filed in (no
+cascade). It never fires early. It is late by less than 8/62 of the delay (~12.9%), and
+exact below 64 ticks. The delay must be below 62 x 2^24 ticks. `schedule` / `cancel` /
+`advance` are worst-case O(1), and `drainDue` is O(due + levels). You must drain before you
+advance: `advance` throws if it would skip a due bucket.
+
+**Reach for it when:**
+
+- You keep many timeouts with long or widely mixed delays, and a late fire within the bound
+  is fine (idle timeouts, expiry sweeps, retry backoff).
+- Most timers are cancelled before they fire, so precision matters less than a cheap
+  `schedule` / `cancel`.
+- You want a long horizon without the periodic cascade of HierarchicalTimerWheel.
+
+**Avoid it when:**
+
+- The fire tick must be exact and the delays are short and bounded -- TimerWheel.
+- The fire tick must be exact over a longer horizon -- HierarchicalTimerWheel (delays
+  below 2^26, amortized O(1)).
+- It must be exact at any horizon -- a heap (`@zakkster/lite-logn`).
+- You need sub-tick or floating-point deadlines: a wheel counts integer ticks.
+
+**Measure it:** `npm run witness` -- the tick (`drainDue` + `advance`) sweeps `[1e4..1e6]`
+live timers and is gated over `[1e5..1e6]` (the 1e4 point is an L2 turbo micro-case, shown
+but not gated): flatness `>= 0.70` and ratio `>= 1.5x` against a 4-ary min-heap. The heap
+foil must also be less flat than the wheel. NO MAX-single-op line (worst-case cohort, no
+cascade).
+
+---
+
+### WindowFold (v1.7.0)
+
+A FIFO sliding-window aggregate over numbers for one operator fixed at construction: SUM,
+MIN, MAX or PRODUCT (DABA-Lite). You `push` the newest value, `evict` the oldest and
+`query` the fold. A `push` does at most 2 combines and an `evict` at most 1, so there is no
+flip spike. Capacity rounds up to a power of two. A `push` into a full ring throws, and
+`query` on an empty window returns the operator's identity (0, +Infinity, -Infinity, 1).
+The flip of the classic two-stacks queue is spread one step per `push` or `evict`. An
+`evict` on an empty window is a no-op, and `query` never throws.
+
+**Reach for it when:**
+
+- You keep a rolling sum or product over a window that you slide yourself (by count, time
+  or event).
+- You need rolling MIN / MAX with a worst-case bound on every step, not an amortized one.
+- You want one structure for any of the four operators, with no refold of the window.
+
+**Avoid it when:**
+
+- You only need sliding MIN / MAX and an amortized cost is fine -- MonoDeque.
+- You fold 32-bit masks with OR / AND / XOR -- WindowFoldUint32.
+- You query arbitrary ranges of a fixed array -- SparseTable.
+- You need the extreme of a LIFO stack, not of a FIFO window -- MinStack.
+
+**Measure it:** `npm run witness` -- a SUM push + evict + query step sweeps window widths
+`[1e3..1e5]` and is gated from 1e4 up (the 1e3 point is an L1 turbo micro-case, shown but
+not gated): flatness `>= 0.70`, ratio `>= 1.5x` against a foil that refolds the whole
+window, and that foil must collapse (flatness `<= 0.55`). NO MAX-single-op line
+(worst-case cohort). The combine bound is pinned by `test/WindowFoldCombineBound.test.js`.
+
+---
+
+### RankSelect (v1.8.0)
+
+A static succinct index over a bit vector of up to 2^25 bits, built once (cs-poppy).
+`rank1` and `access` are worst-case O(1). `select` (the position of the k-th set or clear
+bit) is bounded at O(log(nbits/2048)); it is NOT O(1). The bits are copied at construction
+and never change. The index is extra memory, about 3.2% on top of the bits, and the O(n)
+build is paid once. Bits at or above the length you give are masked to zero. A bad index to
+`access` reads `undefined`; it does not throw.
+
+**Reach for it when:**
+
+- You ask "how many set bits come before position i" many times over a fixed bit vector.
+- You map between a sparse position and its dense index (rank one way, `select` back).
+- You are building a succinct structure on top of a bit vector, as EliasFano does.
+
+**Avoid it when:**
+
+- The bits change -- BitSet (mutable, with `firstSet` / `nextSet`).
+- Your hot op is `select` and you need it in O(1): it is not.
+- You store a sorted list of integers and want successor queries -- EliasFano.
+- You need a rank over VALUES that change -- a Fenwick tree (`@zakkster/lite-logn`).
+
+**Measure it:** `npm run witness` -- `rank1` sweeps `[1e3..1e5]` bits and is gated from 1e4
+up (the 1e3 point is an L1 micro-case, shown but not gated): flatness `>= 0.70`, ratio
+`>= 1.5x` against a popcount scan, and that scan must collapse (flatness `<= 0.55`). The
+O(n) build is outside the timed op, and `select` is not timed. NO MAX-single-op line.
+
+---
+
+### EliasFano (v1.9.0)
+
+A static, compressed store for a sorted (non-decreasing) sequence of non-negative integers,
+built once on RankSelect. `access(i)` returns the i-th value and `nextGEQ(x)` the first
+value >= x. Both are O(1) typical and O(log n) in the worst case (for `nextGEQ`, on
+clustered keys). The constructor throws if the input is not sorted.
+The values are encoded, not referenced, so a later change to your array changes nothing.
+The upper bit vector shares RankSelect's 2^25-bit ceiling and needs more than one bit per
+value, so a list of fewer than 2^25 values can already be refused at construction. A value of
+2^48 or more is refused too. An empty input is accepted.
+
+**Reach for it when:**
+
+- You hold a large, fixed, sorted id list (a posting list, an offset table) and memory
+  matters.
+- You need successor queries on it, to skip ahead or to intersect.
+- You can pay an O(n) build once and then only read.
+
+**Avoid it when:**
+
+- The set changes -- this is build-once.
+- You need a worst-case O(1) read -- keep the plain sorted array, which costs more memory.
+- You only need membership in a dense bounded domain -- BitSet.
+- You need rank / select on a raw bit vector -- RankSelect.
+
+**Measure it:** `npm run witness` -- `nextGEQ` on UNIFORMLY spread keys sweeps
+`[1e3..1e5]` and is gated from 1e4 up (the 1e3 point is an L1 micro-case, shown but not
+gated): flatness `>= 0.70`, ratio `>= 1.5x` against a linear scan, and that scan must
+collapse (flatness `<= 0.55`). Clustered keys are not gated, and `access` is not witnessed.
+NO MAX-single-op line.
+
+---
+
+### Reservoir (v1.10.0)
+
+Keeps a random sample of `k` items from a stream that is too long to store. Memory is fixed
+at `k` slots, and each `add` is one bounded step (worst-case O(1)). The values are numbers.
+`size` is how many slots are live and `seen` is how many items were accepted. `clear()` and
+`reset()` both empty the sample and set the counters back to zero; `reset()` also restarts
+the draw, so the same stream gives the same sample again. For how the draw is made, read
+the Reservoir notes in the README (under "Zero-GC design notes").
+A value that is not a number, or is NaN, throws. `get(i)` reads a live slot and returns
+`undefined` for any other index. Slot order is not arrival order once items are replaced.
+
+**Reach for it when:**
+
+- You want a fixed-size sample of a stream whose length you do not know in advance.
+- You sample telemetry or events for later inspection, within a fixed memory budget.
+- One bounded step per item matters, with no pause to thin a growing buffer.
+
+**Avoid it when:**
+
+- You want the LAST `k` items, not a sample -- RingLog.
+- You draw from a fixed table of weights -- AliasTable.
+- You draw from a live set that you add to and remove from -- RandomSet.
+- You need to keep objects: store them in your own column and sample numeric ids.
+
+**Measure it:** `npm run witness` -- `add` sweeps `[1e3..1e5]` items already seen and is
+gated from 1e4 up (the 1e3 point is an L1 micro-case, shown but not gated): flatness
+`>= 0.70`, ratio `>= 1.5x` against a foil that keeps the whole stream and rescans it, and
+that foil must collapse (flatness `<= 0.55`). NO MAX-single-op line.
+
+---
+
+### WindowFoldUint32 (v1.11.0)
+
+The bit-mask sibling of WindowFold: a FIFO sliding window over 32-bit masks that folds OR,
+AND or XOR (fixed at construction). The input is a strict uint32: a bad value throws and is
+never coerced, so pass `0xFFFFFFFF`, not `-1`. A `push` does at most 2 combines, an `evict`
+at most 1 and a `query` at most 2.
+Capacity rounds up to a power of two, and a `push` into a full ring throws. On an empty
+window `query` returns the identity: 0 for OR and XOR, `0xFFFFFFFF` for AND. An `evict` on
+an empty window is a no-op.
+
+**Reach for it when:**
+
+- You need "which flags were set anywhere in the last W events" (OR).
+- You need "which flags held for every one of the last W events" (AND).
+- You need a rolling parity over the window (XOR).
+
+**Avoid it when:**
+
+- The values are numbers, or you want SUM / MIN / MAX / PRODUCT -- WindowFold.
+- You need one mutable set of flags, not a window of masks -- BitSet, or
+  `@zakkster/lite-fastbit32` for 32 flags.
+- Your masks are wider than 32 bits: a wider value is refused.
+
+**Measure it:** `npm run witness` -- an OR push + evict + query step sweeps window widths
+`[1e3..1e5]` and is gated from 1e4 up (the 1e3 point is an L1 turbo micro-case, shown but
+not gated): flatness `>= 0.70`, ratio `>= 1.5x` against a foil that re-ORs the whole window,
+and that foil must collapse (flatness `<= 0.55`). NO MAX-single-op line (worst-case cohort).
+The combine bounds are pinned by `test/WindowFoldCombineBound.test.js`.
+
+---
+
 ## Roadmap members (not yet shipped, planned)
 
 None. The roster is CLOSED at v1.13.3's twenty-one members. SlotPool, the last placeholder
 here, is NOT a lite-o1 member: a free-list slot allocator with generational (ABA-safe)
 handles is owned by `@zakkster/lite-arena` (a component-free `Arena` is exactly that pool),
-see [`decisions/0021`](./decisions/0021-slotpool-rejected.md). The last recipe below shows
-how to use it.
+see [`decisions/0021`](./decisions/0021-slotpool-rejected.md). The recipe
+"A pool whose slots expire" below shows how to use it.
 
 ---
 
@@ -1213,7 +1399,7 @@ export class ExpiryTimers {
         this._fire[id] = fire;
     }
 
-    /** (Re)start the timer: due on the `ttl`-th tick from now. */
+    /** (Re)start the timer: due `ttl` ticks from now (a CoarseTimerWheel may be later). */
     arm(id, fire, ttl) {
         if (typeof ttl !== 'number' || (ttl >>> 0) !== ttl || ttl < 1) {
             throw new RangeError('ExpiryTimers: ttl must be an integer >= 1 (ticks): ' + String(ttl));
@@ -1449,7 +1635,7 @@ The rules (each one is a bug an obvious version has):
   `batch`). An expired `ExpiringSignal` therefore still pins its last value: a plain `set`
   afterwards does not let it go; a `set` of a NEW value inside `batch()` does, and so does
   `dispose()` (`expire()` or `set(EXPIRED)` inside `batch()` is an equal write and frees
-  nothing). Do one of those when the value is large.
+  nothing). When the value is large, `set` a new value inside `batch()`, or `dispose()`.
 - **Stale handles are no-ops.** lite-signal handles are generation-checked: disposing,
   reading or writing a handle that was already disposed does nothing, even after its slot
   was reused. So an expiry may dispose an effect that already disposed itself, and you may
@@ -1463,9 +1649,14 @@ The rules (each one is a bug an obvious version has):
   and they never expire. An id that fires with no owner is reported as an error from
   `drain`.
 - **A `TtlComputed` nobody reads keeps no timer.** The constructor arms once; that timer
-  fires `ttl` ticks later and nothing re-arms it. From then on it arms only when it
+  fires once and nothing re-arms it. From then on it arms only when it
   evaluates: after a timer fires, nothing is pending until the next read runs `fn` and arms
   again.
+- **Three edges the code leaves open.** In `expireAfter`, a `stop` that throws while the
+  call is already failing replaces the original error. If a duck-typed wheel's `drainDue`
+  itself throws, the errors already collected are delivered by the next `drain`. `ids` is not
+  capped, and `new Array(ids).fill()` on a value near 2^32 can run for a very long time or run out
+  of memory, so pass what you need.
 
 ---
 
@@ -1484,12 +1675,11 @@ The witness is one axis (throughput invariance). The repo-only **eight-dimension
 benchmark suite** (`benchmark/`, not in the published tarball) profiles every member
 against its JS built-in on the axes a single ops/ms number hides -- latency tails,
 amortized drift, memory, cache proxy, bundle size, GC pressure, key-type / load-factor
-scaling, and workload micro-benches. The bench profiles the ten pre-RingLog members
-(RingLog, added at v1.1.0, is out of the repo-only bench, like FreqO1 / BucketQueue /
-the timing wheels): **ten members x 8 dimensions = 80 cells**:
+scaling, and workload micro-benches. The bench profiles all twenty-one members:
+**twenty-one members x 8 dimensions = 168 cells**.
 
 ```bash
-npm run bench          # all 80 (member x dimension) cells, one child process each
+npm run bench          # all 168 (member x dimension) cells, one child process each
 npm run bench:report   # renders a zero-dep HTML report -> benchmark/report.html
 npm run bench:tiers    # cache-tier curve: seq vs random keys per memory tier (REPORTED, gates nothing)
 ```
@@ -1501,13 +1691,16 @@ U significance test vs the foils, per-op overhead subtraction, a D7 load-factor 
 and a shared `benchmark/Template.mjs` the members copy so every cell is measured the
 same way.
 
-Decision-relevant highlights (numbers from the run recorded in
-`benchmark/results.json`; full charts + tables in `benchmark/report.html`):
+Decision-relevant highlights. The table is a snapshot of an EARLIER TEN-MEMBER RUN:
+SparseSet, RingDeque, UnionFind, MonoDeque, MinStack, RandomSet, FreqO1, BucketQueue,
+TimerWheel and HierarchicalTimerWheel. The newer members are not in it. `benchmark/results.json`
+is gitignored and rewritten by each run, and `npm run bench:report` renders the charts and
+tables of your own run.
 
 | axis | what to read | what the members show |
 |------|--------------|-----------------------|
 | D5 bundle | single-member gzip vs all-member (~5.0 KB / 5085 B) | each lone import drops the other nine; every member < 40% of all-ten, HierarchicalTimerWheel closest at ~0.31 (~1593 B) then TimerWheel ~0.28, SparseSet lightest at ~0.11 (~581 B) |
-| D6 GC | zero-alloc + max major GC over n=1e3..1e6 | 0 major GC for all ten; the torture + perf gates hold 0 B/op steady-state for all ten (incl. HierarchicalTimerWheel); D6's coarse heap-delta sampler reads a 0-2 B/op rounding wobble for RingDeque / TimerWheel / HierarchicalTimerWheel, and HTW carries the largest pause (~50.8 ms per 1e6 ops at n=1e6, all minor GC -- the cascade's driver-side allocation, not a per-op leak) |
+| D6 GC | zero-alloc + max major GC over n=1e3..1e6 | 0 major GC for all ten; the torture + perf gates hold 0 B/op steady-state on Node for all twenty-one (incl. HierarchicalTimerWheel); D6's coarse heap-delta sampler reads a 0-2 B/op rounding wobble for RingDeque / TimerWheel / HierarchicalTimerWheel, and HTW carries the largest pause (~50.8 ms per 1e6 ops at n=1e6, all minor GC -- the cascade's driver-side allocation, not a per-op leak) |
 | D3 memory | bytes/live vs theoretical min | RingDeque + UnionFind + MinStack 1.0x, SparseSet + RandomSet 2.0x (sparse index), HierarchicalTimerWheel 1.17x + TimerWheel 1.75x, FreqO1 2.40x, BucketQueue 9.25x (static per-priority buckets); MonoDeque's B/live is load-dependent (few live entries over a fixed ring reads far above theoMin); all fixed-capacity (clear() keeps the buffer) |
 | D1 latency | p99 / max ns/op (with + without GC) | flat tails; the four amortized members (UnionFind, MonoDeque, BucketQueue, HierarchicalTimerWheel) show a true per-op tail (p99/max via hrtime) for their worst single op vs the typical one -- HierarchicalTimerWheel p99 ~82 ns / max ~195 ns is the cascade spike -- while the six worst-case-O(1) members read n/a there |
 

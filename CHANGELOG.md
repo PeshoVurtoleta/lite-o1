@@ -28,6 +28,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - BucketQueue: the Dial scan bound (at most k + 1 buckets per `extractMin` when every insert is within k of the
   cursor) is stated in llms.txt, GUIDE.md and an ADR 0013 amendment.
 - README: the `o1` budget stamp names the `O1.js` the limits apply to.
+- GUIDE.md (repository only): member sections for CoarseTimerWheel, WindowFold, RankSelect, EliasFano,
+  Reservoir and WindowFoldUint32; the bench highlights table is marked as a snapshot of an earlier ten-member
+  run, and the cell count reads 168.
+- README and llms.txt: the `forEach` / `drainDue` zeros assume a hoisted callback that V8 inlines.
+- README: `npm run bench` runs 168 cells (was "112"); the D3 / D5 / D6 tables are named as the ten-member snapshot; the
+  0 B/op sentence under D6 names Node.
+- llms.txt: the `torture:controls` line says the pause control must still pass, and the CoarseTimerWheel witness
+  entry gives the sweep (1e4 to 1e6) and gate window (from 1e5) that `test/witness.mjs` uses.
+- GUIDE.md (repository only), not recorded before: a Recipes section (deadline on read versus a wheel;
+  `TimedFlags`, `TimedOwnerFlags`, `TimedBitSet`, `TimedPool`; expiring reactive values with lite-signal), and
+  the SlotPool roadmap placeholder is gone (ADR 0021).
 
 ### Known issues
 

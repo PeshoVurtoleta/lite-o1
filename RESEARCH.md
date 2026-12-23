@@ -983,6 +983,10 @@ and a ruled PROPOSAL before any planner pass; 16.5-16.6 are test-only.
       pointer-compressed engine.
   - Whether any of these allocates under pointer compression is UNMEASURED. The lane would answer it; port
     the harness shape from lite-fastbit32, do not assume its result.
+  - RESULT: the lane exists since 1.12.1 (`npm run torture:d8`). The RandomSet, AliasTable, Reservoir and BitSet
+    windows are gated at <= 2 scavenges per 1e6 calls. CuckooMap does allocate there: a loop of `delete` + `set`
+    on 1.13.3. Cause and evidence are in LEDGER.md B1 (the value RETURNED by `_cuHash` from a call V8 did not
+    inline, not only the seed argument named above).
 - **16.6 Test lead: a CIDF lane for BitSet, with FastBit1024 as a second implementation (lead CIDF: lite-loglogn
   RESEARCH 20, adopted by lite-fastbit32 RESEARCH 22).**
   - The oracle is CIDF's plain reference (a Uint8Array of bits). One seeded op stream runs through the reference

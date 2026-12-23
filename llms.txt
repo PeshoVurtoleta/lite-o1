@@ -1598,6 +1598,12 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
   order (iterator allocates). schedule of a present id is an idempotent no-op. NO payload storage;
   for EXACT far-future deadlines use a min-heap (@zakkster/lite-logn). The foil is a FAIR 4-ary
   min-heap (O(log n)), not a strawman.
+- forEach / drainDue zeros are for a hoisted callback that V8 inlines. One loop given many
+  different callbacks stops inlining the call, and a number outside V8's small-integer range is
+  then passed as a heap number: one small allocation per call. Whole numbers: from 2^31 on 64-bit
+  Node, from 2^30 on pointer-compressed V8 (Chrome, Electron). It is the engine's call, not the
+  library: a plain loop without lite-o1 showed the same counts (CoarseTimerWheel.forEach check,
+  2026-11-18).
 
 ## Scripts
 
@@ -1606,7 +1612,8 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 - npm run torture    -- lite-leak + lite-gc-profiler: 0 B/op, 0 major GC, leak-free, plus a
                         scavenge-count lane (max of two windows <= 2 minor GCs; 46 lanes; WindowFoldMinFracPre
                         gated; WindowFoldMinFrac REPORTED, KNOWN CALL-BOUNDARY). maxPauseMs is REPORTED, not gated.
-- npm run torture:controls -- control arms: each torture gate is proven able to fail.
+- npm run torture:controls -- control arms: each torture gate is proven able to fail (pause must
+                        still pass).
 - npm run torture:d8 -- pointer-compressed d8 scavenge lane (D8 SKIP, exit 0, without one).
                         Includes a BitSet window (relations, counts, reverse cursor): inlined 0 scavenges
                         per 1e6 ops (gate <= 2); the no-inlining control reads 2561 (floor >= 2).
@@ -1827,12 +1834,12 @@ other node process at 16.7% CPU; curve 2's listed none.
   the summary, so its flatness holds >= 0.70; a scanning firstSet would be O(words) and MISS the
   floor (the T9 fail-path). NO MAX-single-op line: BitSet is worst-case cohort (the O(words) bulk
   ops are the honest co-headline, not a per-op spike).
-- CoarseTimerWheel: size-sweep [1e3, 1e4, 1e5], WORST-CASE-O(1) NON-CASCADING TICK (a steady-state
+- CoarseTimerWheel: size-sweep [1e4, 1e5, 1e6], WORST-CASE-O(1) NON-CASCADING TICK (a steady-state
   drainDue + advance, with the delay horizon scaled to n so ~1 timer is due per tick and drained
   timers re-arm far ahead into a coarse level, firing IN PLACE) vs an ALLOC-FREE 4-ary MIN-HEAP
   driven by the SAME tick trace (O(log n) per fired timer -- the same fair foil
   HierarchicalTimerWheel uses). ops/ms is a rate (both batch 5e5). Gated over the steady window
-  size >= 1e4 (the 1e3 point is a pure-L1 micro-case shown but not gated). CoarseTimerWheel flatness
+  size >= 1e5 (the 1e4 point is an L2 turbo micro-case shown but not gated). CoarseTimerWheel flatness
   >= 0.70; CoarseWheel/heap ratio >= 1.5x; the 4-ary heap foil flatness is REPORTED and asserted
   merely to be LESS flat than the wheel (an O(log n) foil decays gently, per ADR 0022 + 0013). NO
   MAX-single-op line: schedule / cancel / advance(k) are WORST-CASE O(1) with NO cascade (a
