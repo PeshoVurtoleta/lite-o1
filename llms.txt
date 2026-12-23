@@ -938,7 +938,13 @@ when you want to keep only the last N and never block.
   0 -- cuckoo needs no tombstones.
 - Hash: an inline murmur-style int32 finalizer over the 53-bit key (low 32 bits + high 21
   bits + sign) with two decorrelated per-instance seeds, all int32 math (no coercion, no heap
-  double).
+  double on 64-bit Node; see the known issue).
+- KNOWN ISSUE (1.13.3): on pointer-compressed V8, the build type Chrome and Electron use, a loop
+  of delete + set can allocate about 12 bytes per iteration (the size of one number), so
+  CuckooMap is not zero-GC there. Results are correct. get / has measured 0 in the same test, but
+  with inlining turned off get allocates too. Node is not affected. Measured on a
+  pointer-compressed d8 15.7.37, 25 of 25 runs, 2026-12-23, not inside a browser. To be fixed in
+  the next release. LEDGER.md (repository only) entry B1.
 
 Hot surface:
 

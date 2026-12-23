@@ -29,6 +29,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cursor) is stated in llms.txt, GUIDE.md and an ADR 0013 amendment.
 - README: the `o1` budget stamp names the `O1.js` the limits apply to.
 
+### Known issues
+
+- `CuckooMap` on pointer-compressed V8 (the build type Chrome and Electron use): a loop of `delete` + `set` can
+  allocate about 12 bytes per iteration (the size of one number). Present in 1.13.3; earlier versions were not
+  measured. Results are correct. `get` and `has` measured 0 in the same test, but with inlining turned off `get`
+  allocates too. Node is not affected. Measured on a pointer-compressed d8 15.7.37, 25 of 25 runs,
+  2026-12-23, not inside a browser. To be fixed in the next release. See `LEDGER.md` B1 (repository only).
+
 ## [1.13.3] - 2026-12-10
 
 Patch: the three timing wheels' `drainDue` throw contract and nested-drain guard (engine 06fadbb; tests 775b6be and
