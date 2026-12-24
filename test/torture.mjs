@@ -73,7 +73,8 @@ async function main() {
     const BREAK_NULL_BPC = process.env.LITE_O1_TORTURE_BREAK === 'null-bpc';
     // scav: a TRANSIENT {v} per op in the SparseSet step (it escapes into a 1-slot holder, so it is
     // really allocated, and dies young) -- invisible to the retained-bytes lane (still 0 B/op), it
-    // must trip the scavenge-count lane. major: one gc() inside the phase-2b window (maxMajor 0).
+    // must trip the scavenge-count lane; the 'Reservoir add fill' / 'Reservoir add second word' /
+    // 'Reservoir add seen 2^40' steps do the same. major: one gc() inside the phase-2b window (maxMajor 0).
     // pause: the 2b summary's maxMs forged to 50 ms -- maxPauseMs is REPORT-ONLY (D8), so this run
     // must still exit 0.
     const BREAK_SCAV = process.env.LITE_O1_TORTURE_BREAK === 'scav';
@@ -1063,7 +1064,7 @@ async function main() {
 
     // AliasTable hot path: a STATIC build-once Vose sampler, BUILT ONCE OUTSIDE the measured window
     // (the O(n) build is the disclosed co-headline, EXCLUDED from the per-op claim). The measured
-    // hot loop is repeated sample() calls -- worst-case O(1), zero-alloc (two LCG advances on
+    // hot loop is repeated sample() calls -- worst-case O(1), zero-alloc (one LCG advance on
     // instance-local state + one Float64 compare + one Uint32 read; the immutable typed columns are
     // slots, never a JS allocation). The returned index folds into an int32 sink so V8 cannot elide
     // it and no heap double is promoted.
@@ -1253,9 +1254,9 @@ async function main() {
     const efNextAllocRes = allocLane('EliasFano nextGEQ', efNextStep, 100000);
 
     // Reservoir hot path: a fixed-k reservoir FILLED to capacity OUTSIDE the measured window, so every
-    // measured add() takes the Algorithm R sampling branch (one NR-LCG advance + one compare + a
-    // conditional store) -- worst-case O(1), zero-alloc. get(i) is one bounds check + one typed read.
-    // Both fold into int32 sinks so V8 cannot elide them.
+    // measured add() takes the Algorithm R sampling branch (one xoroshiro64* step + one compare; a
+    // second step + a conditional store only on a likely accept) -- worst-case O(1), zero-alloc.
+    // get(i) is one bounds check + one typed read. Both fold into int32 sinks so V8 cannot elide them.
     const RV_K = 1 << 12;                   // 4096-slot reservoir
     const rvHot = new Reservoir(RV_K, 0x9e3779b1);
     for (let k = 0; k < RV_K; k++) rvHot.add(k); // fill -> steady sampling phase (built outside the window)
@@ -1273,6 +1274,53 @@ async function main() {
         rvGetSink = (rvGetSink + (rvHot.get(rvGetKey) | 0)) | 0; // O(1) positional read, zero-alloc
     };
     const rvGetAllocRes = allocLane('Reservoir get', rvGetStep, 100000);
+
+    // Three more Reservoir.add lanes (SAMPLER-1140 T7), one per path the resident lane above rarely or
+    // never takes. Each owns its instance; no step is in the phase-2b loop, so the parent's verdict can
+    // prove which path ran in phase 2a (rvReplay below for the two sampling lanes, a pin for the fill):
+    //   'Reservoir add second word'  `_n` pinned back to k before every add, so hi * (k + 1) / 2^32 < k
+    //                                fails for only ~1 in k + 1 high words: at k = 2^20 and seed 3 all
+    //                                900000 phase-2a steps draw the second word and store.
+    //   'Reservoir add seen 2^40'    `_n` injected at 2^40 (a non-Smi seen count, X = 256): the accept
+    //                                region is 16 of 2^32 high words, so every step rejects.
+    //   'Reservoir add fill'         clear() whenever the reservoir is full, so every add takes the n < k
+    //                                branch: the RNG words never move and seen cycles through 1..k.
+    // `_n` is injected on the big lane's FIRST step, not at build: a non-Smi `_n` turns the shared
+    // field representation to Double, and every lane before it must keep the Smi one it ships with.
+    // The scav arm allocates one transient {v} per op in all three steps (the control for these lanes).
+    const RV_WORD_K = 1 << 20;
+    const rvWord = new Reservoir(RV_WORD_K, 3); // no fill needed: `_n` is injected, the store starts at 0
+    let rvWordVal = 0, rvWordSink = 0;
+    const rvWordStep = () => {
+        rvWordVal = (rvWordVal + 1) | 0;
+        rvWord._n = RV_WORD_K;
+        rvWord.add(rvWordVal);
+        rvWordSink = (rvWordSink + (rvWord._store[rvWordVal & 1023] | 0)) | 0;
+        if (BREAK_SCAV) scavHold[0] = { v: rvWordVal };
+    };
+    const rvWordAllocRes = allocLane('Reservoir add second word', rvWordStep, 100000);
+
+    const rvFill = new Reservoir(RV_K, 0x9e3779b1);
+    let rvFillVal = 0;
+    const rvFillStep = () => {
+        rvFillVal = (rvFillVal + 1) | 0;
+        if (rvFill.seen === RV_K) rvFill.clear();
+        rvFill.add(rvFillVal);
+        if (BREAK_SCAV) scavHold[0] = { v: rvFillVal };
+    };
+    const rvFillAllocRes = allocLane('Reservoir add fill', rvFillStep, 100000);
+
+    const RV_BIG_N = 2 ** 40;
+    const rvBig = new Reservoir(RV_K, 0x9e3779b1);
+    let rvBigVal = 0, rvBigSink = 0;
+    const rvBigStep = () => {
+        rvBigVal = (rvBigVal + 1) | 0;
+        if (rvBig._n < RV_BIG_N) rvBig._n = RV_BIG_N;
+        rvBig.add(rvBigVal);
+        rvBigSink = (rvBigSink + (rvBig._store[rvBigVal & 1023] | 0)) | 0;
+        if (BREAK_SCAV) scavHold[0] = { v: rvBigVal };
+    };
+    const rvBigAllocRes = allocLane('Reservoir add seen 2^40', rvBigStep, 100000);
 
     // WindowFoldUint32 hot path: a bounded resident sliding window (DABA-Lite, bitwise OR) churned by
     // push + evict + query each step. WFU_W masks are primed (< cap so never full); each step pushes one
@@ -1791,14 +1839,15 @@ async function main() {
     // SPEC-B6a T5: 30 + 11 BitSet B6a lanes (3 relations + 4 counts + 4 reverse-cursor lanes).
     // SPEC-B1 T5: + 2 CuckooMap clear lanes (the common branch + the forced wrap) = 43.
     // SPEC-B8 T7: + 3 wheel throw lanes (TimerWheel / HierarchicalTimerWheel / CoarseTimerWheel throw) = 46.
-    let lanesOk = LANES.length === 46;
+    // SAMPLER-1140 T7: + 3 Reservoir.add lanes (second word, fill, seen 2^40) = 49.
+    let lanesOk = LANES.length === 49;
     let laneGate = '';
     for (let li = 0; li < LANES.length; li++) {
         const l = LANES[li];
         if (!l.ok) lanesOk = false;
         laneGate += (li === 0 ? '' : ' ') + (l.bytes === null ? 'null' : l.bytes) + ' B/op (' + l.name + ')';
     }
-    if (LANES.length !== 46) console.error('  alloc lane count ' + LANES.length + ' (expected 46)');
+    if (LANES.length !== 49) console.error('  alloc lane count ' + LANES.length + ' (expected 49)');
     // Coverage floor pinned to the closed form: measureAllocs calls each step warmup (= iterations)
     // + 8 batches x iterations = 9 x iters times; checks per step: 7 relation / count lanes x 1
     // (iters 2000), prevSet 2^16 walk 2, lastSet 2^16 widths 1, 2^20+1 3, 2^21 2 (iters 100000).
@@ -1817,8 +1866,41 @@ async function main() {
     const cuClrEpoch = cuckClr._epoch;
     const cuClrHitOk = cuClrHit === CU_CLR_EXPECT && cuWrapHit === CU_CLR_EXPECT; // every clear emptied its map
     const cuClrEpochOk = cuClrEpoch === CU_CLR_EPOCH_EXPECT && CU_CLR_EPOCH_EXPECT === 48046; // closed form AND literal
+    // SAMPLER-1140 T7 pins (parent only): replay each added Reservoir.add lane outside every measured
+    // window from the instance's start words, with xoroshiro64* + the two-word accept rule written out
+    // here. The final state words match only if the engine advanced exactly once per reject and twice
+    // per second-word draw; the final store matches only if every accepted item landed in its slot.
+    const RV_STEPS = (1 + 8) * 100000; // 900000 phase-2a steps per lane
+    const rvReplay = (r, k, n0, pinned) => {
+        let a = r._a0 | 0, b = r._b0 | 0, second = 0, stored = 0;
+        const next = () => {
+            const w = Math.imul(a, 0x9E3779BB) >>> 0;
+            const t = a ^ b;
+            a = ((a << 26) | (a >>> 6)) ^ t ^ (t << 9);
+            b = (t << 13) | (t >>> 19);
+            return w;
+        };
+        const store = new Float64Array(k);
+        for (let i = 1; i <= RV_STEPS; i++) {
+            const x = ((pinned ? n0 : n0 + i - 1) + 1) / 4294967296;
+            const hi = next();
+            if (!(hi * x < k)) continue;
+            second++;
+            const j = Math.floor((hi + next() / 4294967296) * x);
+            if (j < k) { store[j] = i; stored++; }
+        }
+        let same = a === r._a && b === r._b && r._store.length === k;
+        for (let j = 0; same && j < k; j++) same = store[j] === r._store[j];
+        return { same, second, stored };
+    };
+    const rvWordRun = rvReplay(rvWord, RV_WORD_K, RV_WORD_K, true);
+    const rvBigRun = rvReplay(rvBig, RV_K, RV_BIG_N, false);
+    const rvWordOk = rvWordRun.same && rvWordRun.second === RV_STEPS && rvWordRun.stored === RV_STEPS && rvWord.seen === RV_WORD_K + 1;
+    const rvBigOk = rvBigRun.same && rvBigRun.second === 0 && rvBig.seen === RV_BIG_N + RV_STEPS;
+    const rvFillSeen = ((RV_STEPS - 1) % RV_K) + 1;
+    const rvFillOk = rvFill._a === rvFill._a0 && rvFill._b === rvFill._b0 && rvFill.seen === rvFillSeen;
     const ok = report.ok && trackedOk && live === 0 && leaks.length === 0 &&
-        findings.length === 0 && lanesOk && scavOk && ufBadBranchOk && rsGapBranchOk && bitRetOk && rcRetOk && b6BranchOk && cuClrHitOk && cuClrEpochOk && rsReseedOk && abOk;
+        findings.length === 0 && lanesOk && scavOk && ufBadBranchOk && rsGapBranchOk && bitRetOk && rcRetOk && b6BranchOk && cuClrHitOk && cuClrEpochOk && rvWordOk && rvFillOk && rvBigOk && rsReseedOk && abOk;
 
     console.log(
         'GATE leak=size ' + live + '/0 findings=' + findings.length +
@@ -1831,7 +1913,7 @@ async function main() {
         ' | bitRetGrowth=' + bitRetGrowth + ' B' +
         ' | rcRetGrowth=' + rcRetGrowth + ' B' +
         ' | ' + (ok ? 'ok' : 'FAIL') +
-        ' (tracked=' + trackedMid + ' sink=' + SINK + ' rlSink=' + rlSink + ' cuSink=' + cuSink + ' stSink=' + stSink + ' bsSink=' + bsSink + ' bhSink=' + bhSink + ' brSink=' + brSink + ' rcSink=' + rcSink + ' b6Hit=' + b6Hit + ' b6Miss=' + b6Miss + ' atSink=' + atSink + ' wfSink=' + wfSinkF[0] + ' wfMinSink=' + wfMinSinkF[0] + ' wfMinPreSink=' + wfMinPreSinkF[0] + ' rsRankSink=' + rsRankSink + ' rsSelSink=' + rsSelSink + ' rsGapSink=' + rsGapSink + ' efAccSink=' + efAccSink + ' efNextSink=' + efNextSink + ' rvAddSink=' + rvAddSink + ' rvGetSink=' + rvGetSink + ' wfuSink=' + wfuSink + ' ufBadHit=' + ufBadHit + ' ufBadMiss=' + ufBadMiss + ' cuClrHit=' + cuClrHit + ' cuWrapHit=' + cuWrapHit + ' cuClrEpoch=' + cuClrEpoch + ' abGrowth=' + abDelta + ')');
+        ' (tracked=' + trackedMid + ' sink=' + SINK + ' rlSink=' + rlSink + ' cuSink=' + cuSink + ' stSink=' + stSink + ' bsSink=' + bsSink + ' bhSink=' + bhSink + ' brSink=' + brSink + ' rcSink=' + rcSink + ' b6Hit=' + b6Hit + ' b6Miss=' + b6Miss + ' atSink=' + atSink + ' wfSink=' + wfSinkF[0] + ' wfMinSink=' + wfMinSinkF[0] + ' wfMinPreSink=' + wfMinPreSinkF[0] + ' rsRankSink=' + rsRankSink + ' rsSelSink=' + rsSelSink + ' rsGapSink=' + rsGapSink + ' efAccSink=' + efAccSink + ' efNextSink=' + efNextSink + ' rvAddSink=' + rvAddSink + ' rvGetSink=' + rvGetSink + ' rvWordSink=' + rvWordSink + ' rvWordSecond=' + rvWordRun.second + ' rvBigSink=' + rvBigSink + ' rvBigSecond=' + rvBigRun.second + ' wfuSink=' + wfuSink + ' ufBadHit=' + ufBadHit + ' ufBadMiss=' + ufBadMiss + ' cuClrHit=' + cuClrHit + ' cuWrapHit=' + cuWrapHit + ' cuClrEpoch=' + cuClrEpoch + ' abGrowth=' + abDelta + ')');
 
     if (!ok) {
         if (!trackedOk) console.error('  vacuous: tracker held ' + trackedMid + ' instances (expected > 0)');
@@ -1848,6 +1930,9 @@ async function main() {
         if (!rcRetOk) console.error('  retain ' + rcRetGrowth + ' B heap growth over 2e6 BitSet lastSet / prevSet calls (>= 2^31 word); limit ' + (1 << 20) + ' B -- the reverse cursor must retain nothing');
         if (!b6BranchOk) console.error('  BitSet B6a lane answers hit=' + b6Hit + ' miss=' + b6Miss + ' -- every relation / count / reverse-cursor step must match its closed form');
         if (!cuClrHitOk || !cuClrEpochOk) console.error('  CuckooMap clear lanes hit=' + cuClrHit + ' wrapHit=' + cuWrapHit + ' epoch=' + cuClrEpoch + ' (expected ' + CU_CLR_EXPECT + ' / ' + CU_CLR_EXPECT + ' / ' + CU_CLR_EPOCH_EXPECT + ') -- every clear() must empty its map, bump the epoch once per clear modulo the 65535 wrap, and the forced wrap must restart at epoch 1');
+        if (!rvWordOk) console.error('  Reservoir add second word lane: replay same=' + rvWordRun.same + ' second=' + rvWordRun.second + ' stored=' + rvWordRun.stored + ' (expected true / ' + RV_STEPS + ' / ' + RV_STEPS + ') seen=' + rvWord.seen + ' -- every step must draw the second word and store');
+        if (!rvFillOk) console.error('  Reservoir add fill lane: words unmoved=' + (rvFill._a === rvFill._a0 && rvFill._b === rvFill._b0) + ' (expected true) seen=' + rvFill.seen + ' (expected ' + rvFillSeen + ') -- every step must take the n < k branch and draw nothing');
+        if (!rvBigOk) console.error('  Reservoir add seen 2^40 lane: replay same=' + rvBigRun.same + ' second=' + rvBigRun.second + ' (expected true / 0) seen=' + rvBig.seen + ' (expected ' + (RV_BIG_N + RV_STEPS) + ') -- every step must reject on the first word');
         if (!rsReseedOk) console.error('  reseed forced=' + rsReseedForced + ' bytes=' + rsReseedBytes + ' bound=' + rsReseedBound + ' allocs=' + rsReseedAllocs + ' integrity=' + rsReseedIntegrity + ' -- the forced CuckooMap re-seed must fire, allocate > 0, stay bounded (<= 2 x (cap+1) x 8), and keep every key');
         if (!abOk) console.error('  arrayBuffers growth ' + abDelta + ' (expected <= 0)');
         process.exitCode = 1;

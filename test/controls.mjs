@@ -20,10 +20,11 @@
  *     NON-zero, never print "ok", and name "UnionFind bad-id" on stderr -- proof
  *     that lane's own 0-B/op gate can fail.
  *
- *   - ARMED scav (`=scav`): a TRANSIENT non-retained {v} per op in the SparseSet step.
+ *   - ARMED scav (`=scav`): a TRANSIENT non-retained {v} per op in the SparseSet step and the
+ *     three added Reservoir.add steps ('fill', 'second word', 'seen 2^40').
  *     The retained-bytes lane stays blind (SparseSet alloc still 0 B/op on the GATE
  *     line) and the scavenge-count lane must catch it: non-zero exit, stderr names
- *     "SparseSet" and "scav".
+ *     "scav SparseSet" and "scav Reservoir add <step>" for each of the three steps.
  *   - ARMED null-bpc (`=null-bpc`): SparseSet's measurement is forged to
  *     {bytesPerCall: null, measuredBatches: 0}; null is not zero, so non-zero exit,
  *     no "| ok (", stderr names "SparseSet".
@@ -124,6 +125,7 @@ if (process.env.LITE_O1_TORTURE_BREAK === '1') {
     if (r.code === 0) fail('LITE_O1_TORTURE_BREAK=scav still exited 0 -- the scavenge-count lane is decorative');
     if (/\| ok \(/.test(r.stdout)) fail('LITE_O1_TORTURE_BREAK=scav printed an "ok" verdict on a failing run');
     if (!/scav SparseSet \d+ minor GCs/.test(r.stderr)) fail('scav arm failed without a "scav SparseSet <n> minor GCs" line on stderr\n' + r.stderr);
+    for (const l of ['fill', 'second word', 'seen 2^40']) if (!r.stderr.includes('scav Reservoir add ' + l + ' ')) fail('scav arm failed without a "scav Reservoir add ' + l + ' <n> minor GCs" line on stderr\n' + r.stderr);
     if (!/alloc=\s*0\s*B\/op\s*\(SparseSet\)/.test(r.stdout)) fail('scav arm: GATE does not show SparseSet at 0 B/op (the retained lane must be blind to a transient)\n' + r.stdout);
 }
 

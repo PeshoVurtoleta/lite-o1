@@ -12,7 +12,8 @@ and `decisions/`; they are not copied here.
   measurement traps.
 - `.handoff/` is gitignored: those evidence paths exist only in the maintainer's checkout.
 - `O1.js` builds are named by the first 8 hex digits of their sha256. 047d36ab is published 1.13.3. d6457164 is a
-  build of the unreleased sampler change (SAMPLER-1140); it was never committed or published.
+  build of the unreleased sampler change (SAMPLER-1140); it was never committed or published. 4555bcfb is the build of that
+  change with B2 fixed. 8c4ee075, also never committed, is the same code with one comment paragraph less.
 - All counts here are garbage-collection counts, not timings. Hosts: node v26.8.2 and d8 (V8's shell) 15.7.37 with
   pointer compression, darwin-arm64, 2026-12-23.
 
@@ -54,21 +55,41 @@ and `decisions/`; they are not copied here.
   forced compile that fails on 047d36ab.
 - **Reopen only with:** once fixed, a pointer-compressed run where that new window is above its limit.
 
-### B2. Math.imul on a uint32 state word allocates in Maglev code (found before commit)
+### B2. Math.imul on a uint32 state word allocates in Maglev code (found and FIXED before commit)
 
 - **What happened:** in d6457164, `RandomSet.sample`, `RandomSet.removeRandom` and `AliasTable.sample` allocate while V8
   runs Maglev (mid-tier) code on Node. With TurboFan code they read 0. 047d36ab reads 0 in both tiers.
 - **Root cause:** the state word was kept as uint32. A value of 2^31 or more is a heap number on Node, and the new
-  generator passes it to `Math.imul`. Inferred from a probe: with an int32 state RandomSet reads 0 and draws the same
-  numbers. AliasTable was not tried with an int32 state, so its cause is inferred by analogy. No generated code
-  was read.
+  generator passes it to `Math.imul`. Shown by changing only that: with an int32 state (`| 0`) RandomSet and AliasTable
+  both read 0 and draw the same numbers. No generated code was read.
+- **Fix (8c4ee075):** both classes keep `_s` as int32 and read it as `s >>> 0` only to form the float. The index is the
+  product truncated with `>>> 0` instead of `Math.floor`: the same number below 2^32, in fewer bytecode bytes. Draws are
+  identical to d6457164.
+- **Known limit (accepted by the maintainer, 2026-12-23):** with more than 2^31 live members (over 16 GiB of arrays) the
+  drawn index can be >= 2^31, and `sample` then allocates with default flags too, as published 047d36ab already does: 153
+  to 154 minor GCs per 2e6 such calls on 4555bcfb, 244 to 245 on 047d36ab, 5 runs each, 1 MB semi-space
+  (`.handoff/review/SAMPLER-B1b2/rev/run2.out`; the size was injected into private fields, every member 0). An int32 state
+  with `Math.floor` (dd3f03e5) reads 0 there, but 30 to 31 when the drawn member is itself >= 2^31; it costs 102 bytecode
+  bytes (`.handoff/sampler-1140/b1b/probe/run.log`) instead of 90. `removeRandom` reads 0 there with default flags on
+  047d36ab and 4555bcfb. AliasTable cannot reach it (n <= 2^26). Not measured on d8. Withdrawn: "047d36ab 0" in
+  `.handoff/sampler-1140/b1b/ruling/run.log` and `.handoff/review/SAMPLER-B1b/rev/all2.out`; none of that probe's draws on
+  047d36ab reached an index >= 2^31.
 - **Evidence:** `.handoff/sampler-1140/perfred/` exp5 and exp6. Minor GCs per 4.1e6 calls under `--no-turbofan`, 3 of 3
   runs each, 047d36ab then d6457164: `sample` 0 / 31, `removeRandom` 0 / 31, `AliasTable.sample` 0 / 63,
-  `Reservoir.add` (int32 state) 0 / 0. Below Maglev both builds allocate (`sample` 344, then 233 to 234). `test:perf`
+  `Reservoir.add` (int32 state) 0 / 0. 8c4ee075 reads 0 in all four (`.handoff/sampler-1140/b1b/e/gate.log`). The
+  state-only change is build dd3f03e5, `.handoff/sampler-1140/b1b/probe/run.log`, 3 of 3 runs: `sample`, `removeRandom`
+  and `AliasTable.sample` read 0. Below Maglev 047d36ab and d6457164 both allocate (`sample` 344, then 233 to 234;
+  8c4ee075 171, 1 run, `.handoff/review/SAMPLER-B1b/rev/all.out`). `test:perf`
   "RandomSet sample-read" run alone fails 0 of 25 and 25 of 25; in the full suite 0 of 4 and 2 of 4.
+  On 8c4ee075 it passes alone in 25 of 25.
 - **Law:** 1 and 2. The engine review saw `test:perf` pass once; here it passed 2 of 4 full-suite runs.
-- **Gate:** none yet for Maglev code. The fix must add a `node --no-turbofan` window that fails on d6457164.
-- **Reopen only with:** a Node version where the uint32 form reads 0 under `--no-turbofan`.
+- **Gate:** `test/SamplerMaglev.test.js`, a `node --no-turbofan` child in `npm test`: at most 2 minor GCs per 1e6 calls. It
+  fails on d6457164 for `sample`, `removeRandom` and `AliasTable.sample`, and has a box control and a uint32-state control
+  that must read above zero. It needs a Node that has Maglev and fails by design without it: 5 of its 7 tests fail on
+  22.23.5; all pass on 24.22.3 and 26.8.2 (8c4ee075, 1 run each, `.handoff/review/SAMPLER-B1b/rev/all.out`). The known
+  limit above has no gate.
+- **Reopen only with:** a Node version where the uint32 form reads 0 under `--no-turbofan`; for the known limit, a user with
+  more than 2^31 members.
 
 ## C. Gates that had to be given teeth
 

@@ -8,8 +8,8 @@
  *   3. Sampling phase (seen >= k): an incoming item is retained iff its drawn j < k.
  *   4. Determinism: two same-seed reservoirs fed the same stream are get()-identical at every
  *      slot; two different seeds decorrelate.
- *   5. clear() (seen -> 0, _s UNCHANGED) vs reset() (seen -> 0 AND _s restored to seed): the two
- *      DIVERGE on the next sampling-phase draw.
+ *   5. clear() (seen -> 0, _a / _b UNCHANGED) vs reset() (seen -> 0 AND _a / _b restored to the
+ *      mixed start words): the two DIVERGE on the next sampling-phase draw.
  *   6. Value contract matrix: NaN / null / undefined / '5' / Symbol / BigInt / {valueOf} /
  *      boxed Number all throw [lite-o1]; +/-Infinity and -0 accepted; -0 reads back as 0.
  *   7. get() never throws on any bad i (Symbol / BigInt / -1 / 1.5 / >= size / NaN) -> undefined.
@@ -90,21 +90,47 @@ test('fill phase does NOT advance the RNG (two same-seed reservoirs identical af
 
 // --- sampling phase --------------------------------------------------------
 
+/** MurmurHash3 fmix32, int32 out (the test's own copy: SPEC-sampler-1140 R-4 / R-8). */
+function fmix32(h) {
+    h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b);
+    h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35);
+    return (h ^ (h >>> 16)) | 0;
+}
+
 test('sampling phase: an incoming item is retained iff its drawn j < k', () => {
-    // White-box: replicate the exact draw the class computes and confirm the store matches.
-    const k = 4;
-    const r = new Reservoir(k, 0x9e3779b1);
-    let s = 0x9e3779b1 >>> 0;
-    const model = [];
-    for (let v = 0; v < k; v++) { r.add(v); model[v] = v; }
-    for (let v = k; v < 200; v++) {
-        const n = v; // seen BEFORE this add
-        s = (s * 1664525 + 1013904223) >>> 0;
-        const j = Math.floor(s / 4294967296 * (n + 1));
-        if (j < k) model[j] = v;
-        r.add(v);
+    // Spec replica (SPEC-sampler-1140 R-3 / R-8), never the private words: mixed seed words, an
+    // xoroshiro64* step per item, and a second word ONLY when hi * X < k.
+    const k = 16, N = 20000;
+    for (const seed of [0x9e3779b1, 0, 1, -1]) {
+        let a = fmix32((seed ^ 0x52657376) | 0), b = fmix32((seed ^ 0x6a09e667) | 0);
+        const next = () => {
+            const out = Math.imul(a, 0x9E3779BB) >>> 0;
+            b ^= a;
+            a = ((a << 26) | (a >>> 6)) ^ b ^ (b << 9);
+            b = (b << 13) | (b >>> 19);
+            return out;
+        };
+        const r = new Reservoir(k, seed);
+        const model = [];
+        for (let v = 0; v < k; v++) { r.add(v); model[v] = v; }
+        let kept = 0, second = 0, skipped = 0, bad = 0;
+        for (let v = k; v < N; v++) {
+            const X = (v + 1) / 4294967296; // v = seen BEFORE this add
+            const hi = next();
+            if (hi * X < k) {
+                second++;
+                const j = Math.floor((hi + next() / 4294967296) * X);
+                if (j < k) { model[j] = v; kept++; }
+            } else skipped++;
+            r.add(v);
+            for (let i = 0; i < k; i++) if (r.get(i) !== model[i]) bad++;
+        }
+        assert.equal(bad, 0, 'seed ' + seed + ': ' + bad + ' slot reads differ from the replica');
+        // teeth: both sides of the second-word branch ran, and the store really changed
+        // (expected replacements: k * ln(N / k) = 114).
+        assert.ok(kept >= 50, 'seed ' + seed + ': only ' + kept + ' replacements');
+        assert.ok(second > 0 && skipped > 0, 'seed ' + seed + ': second word drawn ' + second + ', skipped ' + skipped);
     }
-    for (let i = 0; i < k; i++) assert.equal(r.get(i), model[i]);
 });
 
 // --- determinism -----------------------------------------------------------
@@ -128,7 +154,7 @@ test('two different seeds decorrelate on the same stream', () => {
 
 // --- clear() vs reset() ----------------------------------------------------
 
-test('clear() zeroes seen but leaves _s untouched; reset() also restores the seed sequence', () => {
+test('clear() zeroes seen but leaves the RNG words untouched; reset() also restores them', () => {
     // Feed both past the fill boundary so the next add() draws from the RNG.
     const stream = [];
     for (let v = 0; v < 50; v++) stream.push(v);
@@ -149,7 +175,7 @@ test('clear() zeroes seen but leaves _s untouched; reset() also restores the see
     // reset() replays the ORIGINAL sequence: it matches a fresh same-seed instance.
     for (let i = 0; i < 4; i++) assert.equal(reset.get(i), fresh.get(i));
 
-    // clear() kept the advanced _s: its second pass diverges from a fresh instance.
+    // clear() kept the advanced RNG words: its second pass diverges from a fresh instance.
     let diff = 0;
     for (let i = 0; i < 4; i++) if (cleared.get(i) !== fresh.get(i)) diff++;
     assert.ok(diff > 0, 'clear() must NOT reseed -- the two passes must diverge');

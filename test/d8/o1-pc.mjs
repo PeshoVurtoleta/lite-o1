@@ -16,9 +16,11 @@
 //   part=smi  cuckoo-smi  CuckooMap(4096, CUCKOO_SMI_SEED), fields Smi
 //             box         positive control
 //   part=pc   cuckoo-pc   CuckooMap(4096, CUCKOO_PC_SEED), _seed / _seed2 Double
-//             randomset   RandomSet removeRandom + add + sample, RNG word in [2^30, 2^31)
-//             alias       AliasTable sample
-//             reservoir   Reservoir add (full: one draw per op) + get
+//             randomset   RandomSet removeRandom + add + sample; the int32 RNG word
+//                         starts non-Smi
+//             alias       AliasTable sample; same
+//             reservoir   Reservoir add (full: one xoroshiro64* word per op, a second only
+//                         when the item can be kept) + get, both state words start non-Smi
 //             bitset      BitSet B6a: ALL 9 of intersects / isSubsetOf / equals /
 //                         intersectionSize / unionSize / differenceSize /
 //                         symmetricDifferenceSize / lastSet / prevSet per op (never a
@@ -67,14 +69,15 @@ const WIN = 1000000;
 // ops per measured instance (warm-up + post-compile warm-up + 3 settles + window)
 const OPS = WARM + POST + 3 * SETTLE + WIN;
 const BOX_N = 500000;
-// Deterministic checksums of the seeded streams at OPS = 2203000 ops (pinned from
-// the first clean run; identical inlined and --no-turbo-inlining): a changed draw
-// or op count fails RESULT.
-const ALIAS_COLSUM = 10287275;
-const RESERVOIR_GETSUM = -2122281985;
+// Deterministic checksums of the seeded streams at OPS = 2203000 ops, computed by a
+// replica of the whole stream that does not import O1.js (SPEC-sampler-1140 T6): a
+// changed draw or op count fails RESULT, inlined and --no-turbo-inlining alike.
+const ALIAS_COLSUM = 10280925;
+const RESERVOIR_GETSUM = 2137495793;
 const BOX_SUM = 447697416; // sum of i over boxes(2000) + boxes(5e5), int32-wrapped
-const LO = 0x40000000, HI = 0x80000000; // the RNG band [2^30, 2^31)
+const LO = 0x40000000, HI = 0x80000000; // [2^30, 2^31): the band of the BitSet helper arguments
 const inb = (x) => x >= -0x40000000 && x < 0x40000000; // the 31-bit Smi band
+const isI32 = (x) => typeof x === 'number' && (x | 0) === x;
 
 const SINK = new Int32Array(16);
 const KEYS = new Int32Array(2048);
@@ -159,19 +162,21 @@ function cuckooWindow(name, seed, want1, want2, inBand, armed) {
   FACTS.push(name + ' seed=0x' + (seed >>> 0).toString(16) + ' _seed=' + s1 + ' _seed2=' + s2 + ' IsSmi=' + smi0 + '/' + smi1);
 }
 
-// ---- RNG replica (outside windows): the NR LCG every RNG member uses; counts the
-// STORED words of the window that land in [2^30, 2^31) (the non-Smi RNG field).
-function replay(s0, advances, storeEvery) {
+// ---- RNG replicas (outside windows) ---------------------------------------------
+// RandomSet / AliasTable: the LCG word _s (int32), one advance per draw, every word stored;
+// the index / column of a draw is floor((s >>> 0) / 2^32 * n).
+// Counts the words of the window that lie outside [-2^30, 2^30) (the non-Smi RNG field).
+function replay(s0, advances) {
   let s = s0, visits = 0;
-  for (let a = 1; a <= advances; a++) {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    if (a % storeEvery === 0 && s >= LO && s < HI) visits++;
+  for (let a = 0; a < advances; a++) {
+    s = (Math.imul(s, 1812433253) + 1013904223) | 0;
+    if (!inb(s)) visits++;
   }
   return { end: s, visits };
 }
-function rngWindow(name, o, f, perOp, storeEvery) {
+function rngWindow(name, o, f, perOp) {
   const s0 = o._s;
-  check(s0 >= LO && s0 < HI && !%IsSmi(s0), name + ': start word ' + s0 + ' not in [2^30, 2^31)');
+  check(isI32(s0) && !inb(s0) && !%IsSmi(s0), name + ': start word ' + s0 + ' not an int32 outside [-2^30, 2^30)');
   const tf = tierUp(f, o, 0);
   const sw = o._s; // window start word, read OUTSIDE the window
   print('MARK begin ' + name);
@@ -179,10 +184,47 @@ function rngWindow(name, o, f, perOp, storeEvery) {
   print('MARK end');
   tierNote(name, tf, f);
   const se = o._s;
-  const r = replay(sw, WIN * perOp, storeEvery);
+  check(isI32(sw) && isI32(se), name + ': state word ' + sw + ' / ' + se + ' (window start / end) not int32');
+  const r = replay(sw, WIN * perOp);
   check(r.end === se, name + ': LCG replay end ' + r.end + ' != field ' + se);
   check(r.visits > 0, name + ': 0 RNG band visits in the window (the window never held a non-Smi RNG word)');
-  FACTS.push(name + ' s0=' + s0 + ' bandVisits=' + r.visits + '/' + (WIN * perOp / storeEvery) + ' replayEnd=' + r.end + ' fieldEnd=' + se);
+  FACTS.push(name + ' s0=' + s0 + ' bandVisits=' + r.visits + '/' + (WIN * perOp) + ' replayEnd=' + r.end + ' fieldEnd=' + se);
+}
+// Reservoir (full): xoroshiro64* state _a / _b (int32), one step per add and a second one
+// only when hi * X < k -- so the replay needs the seen count at the window start. Counts the
+// words each field holds after an add that lie outside [-2^30, 2^30).
+function xoroReplay(a0, b0, seen, k, adds) {
+  let a = a0, b = b0, visA = 0, visB = 0, second = 0;
+  for (let i = 0; i < adds; i++) {
+    const hi = Math.imul(a, 0x9E3779BB) >>> 0;
+    const steps = hi * ((seen + i + 1) / 4294967296) < k ? 2 : 1;
+    if (steps === 2) second++;
+    for (let t = 0; t < steps; t++) {
+      b ^= a;
+      a = ((a << 26) | (a >>> 6)) ^ b ^ (b << 9);
+      b = (b << 13) | (b >>> 19);
+    }
+    if (!inb(a)) visA++;
+    if (!inb(b)) visB++;
+  }
+  return { a, b, visA, visB, second };
+}
+function reservoirWindow(name, o, f) {
+  const a0 = o._a, b0 = o._b;
+  for (const w of [a0, b0]) check(Number.isInteger(w) && !inb(w) && !%IsSmi(w), name + ': start word ' + w + ' not outside [-2^30, 2^30)');
+  const tf = tierUp(f, o, 0);
+  const aw = o._a, bw = o._b, seen = o.seen; // window start state, read OUTSIDE the window
+  print('MARK begin ' + name);
+  f(o, WIN, 0);
+  print('MARK end');
+  tierNote(name, tf, f);
+  const ae = o._a, be = o._b;
+  check(seen === 1203064 && o.seen === 2203064, name + ': seen ' + seen + ' -> ' + o.seen + ' (want 1203064 -> 2203064)');
+  const r = xoroReplay(aw, bw, seen, o.capacity, WIN);
+  check(r.a === ae && r.b === be, name + ': xoroshiro64* replay end ' + r.a + ' / ' + r.b + ' != fields ' + ae + ' / ' + be);
+  check(r.visA > 0 && r.visB > 0, name + ': RNG band visits _a ' + r.visA + ' _b ' + r.visB + ' in the window (a field never held a non-Smi word)');
+  check(r.second > 0 && r.second < WIN, name + ': second word drawn in ' + r.second + ' of ' + WIN + ' adds (want both branches)');
+  FACTS.push(name + ' a0=' + a0 + ' b0=' + b0 + ' bandVisits=' + r.visA + '+' + r.visB + '/' + WIN + ' secondWords=' + r.second + ' replayEnd=' + r.a + '/' + r.b + ' fieldEnd=' + ae + '/' + be);
 }
 
 // RandomSet: removeRandom + add + sample (2 advances, both stored).
@@ -195,7 +237,8 @@ function rsOps(r, n) {
     SINK[5] = (SINK[5] + (k >= 0 && k < 64 ? 1 : 0)) | 0;
   }
 }
-// AliasTable: sample (2 advances, the 2nd stored).
+// AliasTable: sample (1 advance, stored; the accept word imul(s, 0x9E3779B1) is derived from
+// it and never stored).
 function atOps(t, n) {
   for (let i = 0; i < n; i++) {
     const c = t.sample();
@@ -203,7 +246,7 @@ function atOps(t, n) {
     SINK[7] = (SINK[7] + c) | 0;
   }
 }
-// Reservoir: add once full (1 advance, stored) + get.
+// Reservoir: add once full (1 step, 2 when the item can be kept; both words stored) + get.
 function rvOps(r, n) {
   for (let i = 0; i < n; i++) {
     r.add(KEYS[i & 2047]);
@@ -393,20 +436,20 @@ if (PART === 'smi') {
 
   const rs = new RandomSet(64, 64, RANDOMSET_SEED);
   for (let k = 0; k < 64; k++) rs.add(k);
-  rngWindow('randomset', rs, rsOps, 2, 1);
+  rngWindow('randomset', rs, rsOps, 2);
   let rsAll = 0;
   for (let k = 0; k < 64; k++) if (rs.has(k)) rsAll++;
   check(SINK[4] === 2203000 && SINK[5] === 2203000, 'randomset: in-range answers ' + SINK[4] + ' / ' + SINK[5] + ' (want 2203000)');
   check(rs.size === 64 && rsAll === 64, 'randomset: final size ' + rs.size + ', members ' + rsAll + ' (want 64 / 64)');
 
   const at = new AliasTable([1, 2, 3, 4, 5, 6, 7, 8], ALIAS_SEED);
-  rngWindow('alias', at, atOps, 2, 2);
+  rngWindow('alias', at, atOps, 1);
   check(SINK[6] === 2203000, 'alias: in-range answers ' + SINK[6] + ' (want 2203000)');
   check(SINK[7] === ALIAS_COLSUM, 'alias: column checksum ' + SINK[7] + ' (want ' + ALIAS_COLSUM + ')');
 
   const rv = new Reservoir(64, RESERVOIR_SEED);
   for (let k = 0; k < 64; k++) rv.add(k);
-  rngWindow('reservoir', rv, rvOps, 1, 1);
+  reservoirWindow('reservoir', rv, rvOps);
   check(SINK[9] === 2203000, 'reservoir: ops ' + SINK[9] + ' (want 2203000)');
   check(SINK[8] === RESERVOIR_GETSUM, 'reservoir: get checksum ' + SINK[8] + ' (want ' + RESERVOIR_GETSUM + ')');
   check(rv.size === 64, 'reservoir: final size ' + rv.size + ' (want 64)');

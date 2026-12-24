@@ -371,8 +371,9 @@ const MAX_NODES = 0xFFFFFFFF; // 2^32 - 1
  *     the forest never grows taller than log n before halving flattens it.
  *
  * Together these bound any single op at O(alpha(n)) amortized. HONESTY: a single
- * find is NOT worst-case O(1) -- an adversarial pre-halving chain is O(depth);
- * the guarantee is amortized. The witness reports the amortized throughput
+ * find is NOT worst-case O(1) -- it is worst-case O(log n), at most 31 links
+ * (union by size bounds the depth; ADR 0007, Amendment 2026-12-12); the alpha(n)
+ * guarantee is amortized. The witness reports the amortized throughput
  * staying flat while a no-compression / no-union-by-size foil degrades.
  *
  * Elements are [0, n); `count` is the live component count, maintained in O(1)
@@ -979,17 +980,30 @@ export class MinStack {
  *     same swap-last-into-hole that `delete` uses (so the sparse/dense cross-check
  *     stays exact). WORST-CASE O(1), zero-alloc, `undefined` on empty, never throws.
  *
- * The RNG is a per-instance Numerical Recipes LCG advanced as
- * `s = (s * 1664525 + 1013904223) >>> 0`, mapped to an index by the HIGH bits --
- * `idx = floor(s / 2^32 * n)` -- NOT `s % n`: the low bits of an NR LCG are weak
- * (short period), so a modulo would bias the pick toward small indices. The high
- * bits carry the good entropy. NO rejection sampling is used (it would break the
- * worst-case-O(1) guarantee); the residual multiply-bias is <= n/2^32 (negligible
- * for any n that fits this substrate) and is DISCLOSED, not coded around (see ADR
- * 0011). The seed is a POSITIONAL 3rd ctor arg stored in the instance field `_s`;
- * there is NO module-level RNG state, so two RandomSets never share a stream and a
- * given seed is fully reproducible. Two DEFAULT-seeded instances therefore produce
- * IDENTICAL sample()/removeRandom() sequences -- pass distinct seeds to decorrelate.
+ * The RNG is a per-instance 32-bit LCG (full period 2^32) advanced ONCE per draw as
+ * `s = (Math.imul(s, 1812433253) + 1013904223) | 0`, mapped to an index by the HIGH
+ * bits -- `idx = floor((s >>> 0) / 2^32 * n)` -- NOT `s % n`: the low bits of a power-of-two
+ * LCG are weak (short period), so a modulo would repeat a short cycle. The high bits
+ * carry the good entropy. NO rejection sampling is used (it would break the
+ * worst-case-O(1) guarantee), so the multiply pick carries a relative column bias up
+ * to n / 2^32 (near 1 as n nears 2^32; 0 for powers of two), DISCLOSED, not coded
+ * around (see ADR 0011). Statistical, not cryptographic.
+ *
+ * Keep the `| 0`: `_s` is an int32. A uint32 word >= 2^31 is a heap number on Node, and
+ * passing it to Math.imul allocates below TurboFan. Only the float is formed from
+ * `s >>> 0`; the final `>>> 0` in the code is floor for a non-negative product below
+ * 2^32 (n <= 2^32 and (s >>> 0) / 2^32 < 1).
+ *
+ * Known limit: with more than 2^31 live members (over 16 GiB of arrays) a drawn index
+ * can be >= 2^31, and on such a draw sample() allocates on Node. The answer is still right.
+ *
+ * Seeds: the seed is a POSITIONAL 3rd ctor arg, folded to uint32 and mixed ONCE in
+ * the ctor (fmix32 of the seed XOR a per-class constant) into the int32 instance word `_s`.
+ * There is NO module-level RNG state, so two RandomSets never share a stream and a
+ * given seed is fully reproducible: two instances with the SAME seed (e.g. two
+ * default-seeded ones) produce IDENTICAL sample()/removeRandom() sequences. Because
+ * every seed is mixed, a counter is a fine seed source (seeds q and q + 1 give
+ * unrelated streams), and the same seed in another class gives an unrelated stream.
  *
  * Universe is [0, universe); at most `capacity` entries are live at once. Fail
  * closed exactly like SparseSet: an out-of-range or non-integer key is ABSENT
@@ -998,13 +1012,13 @@ export class MinStack {
  * null is rejected. `-0` aliases element 0 via the uint32 coercion, not rejected.
  * The seed is validated fail-closed at the ctor door: a non-integer / non-number
  * throws [lite-o1] (typeof-guarded FIRST so a Symbol / BigInt never reaches `>>>`),
- * and any integer is coerced into the uint32 domain with `>>> 0`.
+ * and any integer is coerced into the uint32 domain with `>>> 0`, then mixed.
  */
 export class RandomSet {
     /**
      * @param {number} universe        exclusive key ceiling; integer in [1, 2^32].
      * @param {number} [capacity=universe]  max live entries; integer in [1, universe].
-     * @param {number} [seed=0x9e3779b1]    RNG seed; any integer (coerced to uint32).
+     * @param {number} [seed=0x9e3779b1]    RNG seed; any integer (coerced to uint32, then mixed).
      */
     constructor(universe, capacity = universe, seed = 0x9e3779b1) {
         if (!Number.isInteger(universe) || universe < 1 || universe > MAX_UNIVERSE) {
@@ -1027,7 +1041,8 @@ export class RandomSet {
         this._dense = new Uint32Array(capacity);  // dense[i] = the i-th member key
         this._sparse = new Uint32Array(universe); // sparse[k] = index into _dense (valid iff cross-check holds)
         this._n = 0;
-        this._s = seed >>> 0;                     // per-instance RNG word (never module state)
+        // per-instance int32 RNG word = the MIXED seed (fmix32 + a per-class constant; never module state)
+        this._s = _cuFmix32((seed ^ 0x52616e64) | 0);
     }
 
     /** Number of live members. O(1). */
@@ -1108,23 +1123,23 @@ export class RandomSet {
     /**
      * Return a uniform-random live member WITHOUT removing it. WORST-CASE O(1),
      * zero-alloc. `undefined` on an EMPTY set, NEVER throws (mirrors the query
-     * contract). Advances the per-instance RNG word `_s` (that IS the RNG state --
+     * contract). Advances the per-instance RNG word `_s` ONCE (that IS the RNG state --
      * a pure peek of the SET's membership, but not of the RNG). The index is the
-     * HIGH bits of the advanced word mapped into [0, n): idx = floor(s / 2^32 * n),
-     * NOT s % n (the NR LCG's low bits are weak).
+     * HIGH bits of the advanced word mapped into [0, n): idx = floor((s >>> 0) / 2^32 * n),
+     * NOT s % n (the LCG's low bits are weak); relative bias up to n / 2^32.
      * @returns {number|undefined}
      */
     sample() {
         const n = this._n;
         if (n === 0) return undefined;
-        const s = (this._s * 1664525 + 1013904223) >>> 0;
+        const s = (Math.imul(this._s, 1812433253) + 1013904223) | 0; // int32: keep | 0
         this._s = s;
-        return this._dense[Math.floor(s / 4294967296 * n)];
+        return this._dense[(s >>> 0) / 4294967296 * n >>> 0];
     }
 
     /**
      * Remove AND return a uniform-random live member. WORST-CASE O(1), zero-alloc.
-     * `undefined` on an EMPTY set, NEVER throws. Advances `_s`, picks a uniform
+     * `undefined` on an EMPTY set, NEVER throws. Advances `_s` once, picks a uniform
      * index by the HIGH bits (as sample() does), reads the key there, then swaps
      * the last dense entry into the hole and fixes ITS back-pointer -- the exact
      * swap delete() uses, so the sparse/dense cross-check invariant stays intact.
@@ -1133,9 +1148,9 @@ export class RandomSet {
     removeRandom() {
         const n = this._n;
         if (n === 0) return undefined;
-        const s = (this._s * 1664525 + 1013904223) >>> 0;
+        const s = (Math.imul(this._s, 1812433253) + 1013904223) | 0; // int32: keep | 0
         this._s = s;
-        const idx = Math.floor(s / 4294967296 * n);
+        const idx = (s >>> 0) / 4294967296 * n >>> 0;
         const key = this._dense[idx];
         const last = this._n = n - 1;
         const moved = this._dense[last];
@@ -4479,19 +4494,21 @@ export class BitSet {
 const ALIASTABLE_MAX_N = 0x4000000; // 2^26
 
 /**
- * AliasTable -- a zero-GC, WORST-CASE O(1) STATIC Vose weighted sampler: build a table from a
- * fixed weight vector ONCE (an O(n) precompute), then draw an outcome index in [0, n) by WEIGHT
- * in worst-case O(1). The complement to RandomSet (which draws UNIFORMLY): loot tables, weighted
- * load-balancing, Monte-Carlo, and procedural generation all reach for this and otherwise
- * hand-roll an O(n) cumulative scan. The suite's SECOND static build-once / immutable member.
+ * AliasTable -- a zero-GC, WORST-CASE O(1) STATIC alias-method weighted sampler (the alias method
+ * is Walker 1974; the O(n) build is Vose's): build a table from a fixed weight vector ONCE (an
+ * O(n) precompute), then draw an outcome index in [0, n) by WEIGHT in worst-case O(1). The
+ * complement to RandomSet (which draws UNIFORMLY): loot tables, weighted load-balancing,
+ * Monte-Carlo, and procedural generation all reach for this and otherwise hand-roll an O(n)
+ * cumulative scan. The suite's SECOND static build-once / immutable member.
  *
  * THE HONESTY CONTRACT (rides the SparseTable static-member precedent -- see decisions/0018 +
- * decisions/0020): `sample()` is the hot op and it is TRUE WORST-CASE O(1), zero-alloc -- two
- * LCG advances + one Float64 compare + one Uint32 read, INDEPENDENT of n and of the weight
- * distribution. The O(n) BUILD and the 2n Float64/Uint32 SPACE are a DISCLOSED CO-HEADLINE (the
- * same shape as SparseTable's O(n log n) build, BucketQueue's O(ceiling) space): paid ONCE at
- * construction and EXCLUDED from the per-op claim. Because the sample is worst-case O(1) (not
- * amortized), there is NO max-single-op line -- the flat sample line IS the worst-case claim.
+ * decisions/0020): `sample()` is the hot op and it is TRUE WORST-CASE O(1), zero-alloc -- one
+ * LCG advance + one accept-word multiply + one Float64 compare + one Uint32 read, INDEPENDENT of
+ * n and of the weight distribution. The O(n) BUILD and the 2n Float64/Uint32 SPACE are a
+ * DISCLOSED CO-HEADLINE (the same shape as SparseTable's O(n log n) build, BucketQueue's
+ * O(ceiling) space): paid ONCE at construction and EXCLUDED from the per-op claim. Because the
+ * sample is worst-case O(1) (not amortized), there is NO max-single-op line -- the flat sample
+ * line IS the worst-case claim.
  *
  * Layout (flat SoA, pointer-free): `_prob` (Float64Array(n)) holds each column's accept
  * probability n*p_i clamped into [0, 1); `_alias` (Uint32Array(n)) holds each column's fallback
@@ -4502,13 +4519,26 @@ const ALIASTABLE_MAX_N = 0x4000000; // 2^26
  * growing from the front, a large stack from the back -- no per-step allocation); the scratch +
  * the scaled-weight temporary are discarded build locals, never instance fields.
  *
- * PRNG: a per-instance Numerical Recipes LCG advanced as `s = (s * 1664525 + 1013904223) >>> 0`,
- * DUPLICATED inline (RandomSet's idiom) so there is NO shared mutable module state and tree
- * shaking stays intact. Each sample() runs TWO advances: the FIRST word's HIGH bits pick a column
- * (`floor(s / 2^32 * n)`, NOT `s % n` -- the NR LCG's low bits are weak), the SECOND word's high
- * bits give a uniform in [0, 1) compared against `_prob[col]`. The seed is a 2nd ctor arg with a
- * fixed default stored in `_seed`; `clear()` resets the generator to the seed. Two default-seeded
- * tables therefore produce IDENTICAL sample sequences -- pass distinct seeds to decorrelate.
+ * PRNG: a per-instance 32-bit LCG (full period 2^32) advanced ONCE per sample() as
+ * `s = (Math.imul(s, 1812433253) + 1013904223) | 0`, DUPLICATED inline (RandomSet's idiom) so
+ * there is NO shared mutable module state and tree shaking stays intact. The new word's HIGH bits
+ * pick a column (`floor((s >>> 0) / 2^32 * n)`, NOT `s % n` -- the LCG's low bits are weak); the accept
+ * uniform is the SAME word scrambled by one more multiply, `Math.imul(s, 0x9E3779B1) >>> 0` read as
+ * a fraction of 2^32, compared against `_prob[col]`. The column pick is a multiply, not a rejection
+ * loop, so it carries a relative column bias up to n / 2^32 (near 1 as n nears 2^32; 0 for powers
+ * of two), DISCLOSED, not coded around. Statistical, not cryptographic.
+ *
+ * Keep the `| 0`: `_s` is an int32. A uint32 word >= 2^31 is a heap number on Node, and passing
+ * it to Math.imul allocates below TurboFan. Only the float is formed from `s >>> 0`; the final
+ * `>>> 0` in the code is floor for a non-negative product below 2^32 (n <= 2^32 and
+ * (s >>> 0) / 2^32 < 1).
+ *
+ * Seeds: the seed is a 2nd ctor arg with a fixed default, folded to uint32 and mixed ONCE in the
+ * ctor (fmix32 of the seed XOR a per-class constant) into the int32 start word; `clear()` restores that
+ * mixed start word, and the `seed` getter returns the CALLER's seed (uint32), not the mixed word.
+ * Two tables with the SAME seed (e.g. two default-seeded ones) produce IDENTICAL sample sequences.
+ * Because every seed is mixed, a counter is a fine seed source (seeds q and q + 1 give unrelated
+ * streams), and the same seed in another class gives an unrelated stream.
  *
  * Build-once, sample-only: there are NO mutators (no reweight / update -- a reweight is an O(n)
  * rebuild, disclosed as future work; see the ADR) and no per-outcome writes. Fail closed at
@@ -4529,7 +4559,7 @@ export class AliasTable {
      * @param {number[]|Float64Array|Float32Array|Int8Array|Uint8Array|Uint8ClampedArray|Int16Array|Uint16Array|Int32Array|Uint32Array}
      *        weights  the outcome weights; a real Array or a numeric TypedArray, length in
      *                 [1, 2^26]. COPIED into an owned Float64Array (the table is immutable).
-     * @param {number} [seed=0x9e3779b1]  RNG seed; any integer (coerced to uint32).
+     * @param {number} [seed=0x9e3779b1]  RNG seed; any integer (coerced to uint32, then mixed).
      */
     constructor(weights, seed = 0x9e3779b1) {
         // Shape guard FIRST: a real Array or an ArrayBuffer view (numeric TypedArray). A
@@ -4601,31 +4631,31 @@ export class AliasTable {
         this._prob = prob;        // per-column accept probability in [0, 1] (Float64)
         this._alias = alias;      // per-column fallback outcome (Uint32)
         this._w = w;              // owned copy of the input weights (weightOf reads this)
-        this._seed = seed >>> 0;  // the reset seed (clear() restores _s to this)
-        this._s = seed >>> 0;     // per-instance RNG word (never module state)
+        this._seed = seed >>> 0;  // the caller's seed (uint32; the seed getter returns it)
+        this._s0 = _cuFmix32((seed ^ 0x416c6961) | 0); // mixed start word, int32 (clear() restores it)
+        this._s = this._s0;       // per-instance int32 RNG word (never module state)
     }
 
     /** Number of outcomes; sample() returns an index in [0, size). O(1). */
     get size() { return this._n; }
 
-    /** The RNG seed clear() resets to (uint32). O(1). */
+    /** The caller's seed (uint32), not the mixed RNG word (clear() restores that word). O(1). */
     get seed() { return this._seed; }
 
     /**
      * Draw an outcome index in [0, n) by WEIGHT. WORST-CASE O(1), zero-alloc, NEVER throws for
-     * any PRNG state. Two LCG advances: the FIRST word's HIGH bits pick a column
-     * (floor(s / 2^32 * n), NOT s % n -- the NR LCG's low bits are weak), the SECOND word's high
-     * bits give a uniform in [0, 1) compared against _prob[col]; below it accept the column,
-     * else fall through to its alias. Advances the per-instance RNG word `_s` (that IS the state).
+     * any PRNG state. ONE LCG advance: the new word's HIGH bits pick a column
+     * (floor((s >>> 0) / 2^32 * n), NOT s % n -- the LCG's low bits are weak; relative column bias up to
+     * n / 2^32), and the same word scrambled, Math.imul(s, 0x9E3779B1) >>> 0 read as a fraction of
+     * 2^32, is the uniform in [0, 1) compared against _prob[col]; below it accept the column, else
+     * fall through to its alias. Advances the per-instance RNG word `_s` (that IS the state).
      * @returns {number} an integer in [0, n)
      */
     sample() {
-        const n = this._n;
-        let s = (this._s * 1664525 + 1013904223) >>> 0; // advance 1: column pick
-        const col = Math.floor(s / 4294967296 * n);
-        s = (s * 1664525 + 1013904223) >>> 0;           // advance 2: accept uniform
+        const s = (Math.imul(this._s, 1812433253) + 1013904223) | 0; // the one advance (int32: keep | 0)
         this._s = s;
-        return (s / 4294967296) < this._prob[col] ? col : this._alias[col];
+        const col = (s >>> 0) / 4294967296 * this._n >>> 0;          // high bits pick the column
+        return ((Math.imul(s, 0x9E3779B1) >>> 0) / 4294967296) < this._prob[col] ? col : this._alias[col];
     }
 
     /**
@@ -4641,11 +4671,12 @@ export class AliasTable {
     }
 
     /**
-     * Reset the PRNG to the construction seed. O(1). The table is IMMUTABLE, so there is nothing
-     * else to reset; after clear() the sample() sequence restarts exactly (reproducibility).
+     * Reset the PRNG to its mixed start word (the state the constructor derived from the seed).
+     * O(1). The table is IMMUTABLE, so there is nothing else to reset; after clear() the sample()
+     * sequence restarts exactly (reproducibility).
      * @returns {AliasTable} this
      */
-    clear() { this._s = this._seed; return this; }
+    clear() { this._s = this._s0; return this; }
 
     /**
      * Iterate the ORIGINAL input weights in outcome order, alloc-free. O(n) -- the documented
@@ -6258,8 +6289,9 @@ export class EliasFano {
  * Seen-count ceiling for Reservoir. `_n` counts items seen so far as a plain double; 2^53 is the
  * last integer with no larger integer sharing its double, so once `_n` would reach 2^53 the
  * reservoir THROWS rather than let the counter alias its neighbor (the MonoDeque / TimerWheel
- * saturating-counter lesson). The guard is `>=` so `_n` stays strictly below 2^53 and the
- * index draw `floor(s / 2^32 * (n + 1))` stays integer-exact.
+ * saturating-counter lesson). The guard is `>=` so `_n` stays strictly below 2^53. 2^53 is where
+ * the seen COUNTER stops being exact, not a limit of the generator: the index draw is 64-bit
+ * (two 32-bit xoroshiro64* words; the draw's own resolution is disclosed in ADR 0026).
  */
 const RESERVOIR_MAX_SEEN = 2 ** 53; // 2^53 (Number.MAX_SAFE_INTEGER + 1)
 
@@ -6267,41 +6299,53 @@ const RESERVOIR_MAX_SEEN = 2 ** 53; // 2^53 (Number.MAX_SAFE_INTEGER + 1)
 const RESERVOIR_MAX_K = 2 ** 31; // 2^31
 
 /**
- * Reservoir -- a zero-GC, WORST-CASE O(1) EXACT uniform k-sampler over an UNBOUNDED stream
- * (Vitter's Algorithm R). Feed items one at a time via add(); at every moment the reservoir holds
- * a uniform random sample of size min(seen, k) drawn from ALL items seen so far, in FIXED memory k
- * -- the stream itself is never stored. The suite's THIRD sampling member, and the non-overlap is
- * exact: RandomSet draws uniformly from a MATERIALIZED set (every member is retained); AliasTable
- * draws from a STATIC WEIGHTED vector (build-once, immutable); Reservoir draws uniformly from an
- * UNBOUNDED stream and STORES NOTHING BUT THE SAMPLE. Streaming telemetry, log sampling,
- * online A/B bucketing, and Monte-Carlo over a generator all reach for this and otherwise buffer
- * the whole stream just to sample it.
+ * Reservoir -- a zero-GC, WORST-CASE O(1) uniform k-sampler over an UNBOUNDED stream (Algorithm R,
+ * due to Waterman and described by Vitter 1985). Feed items one at a time via add(); at every
+ * moment the reservoir holds a uniform random sample of size min(seen, k) drawn from ALL items
+ * seen so far (uniform as far as its 64-bit pseudo-random draw is -- statistical, not
+ * cryptographic), in FIXED memory k -- the stream itself is never stored. The suite's THIRD
+ * sampling member, and the non-overlap is exact: RandomSet draws uniformly from a MATERIALIZED
+ * set (every member is retained); AliasTable draws from a STATIC WEIGHTED vector (build-once,
+ * immutable); Reservoir draws uniformly from an UNBOUNDED stream and STORES NOTHING BUT THE
+ * SAMPLE. Streaming telemetry, log sampling, online A/B bucketing, and Monte-Carlo over a
+ * generator all reach for this and otherwise buffer the whole stream just to sample it.
  *
- * THE HONESTY CONTRACT: add() is the hot op and it is TRUE WORST-CASE O(1), zero-alloc -- one LCG
- * advance + one compare + one conditional store + one increment, INDEPENDENT of the number of
- * items seen. There is NO rejection sampling (it would break worst-case O(1)); the index is drawn
- * once by a single multiply, so the residual multiply-bias on the retention draw is at most
- * n / 2^32 (DISCLOSED, not coded around -- statistical, not cryptographic). Because add() is
- * worst-case O(1) (not amortized), there is NO max-single-op line -- the flat add line IS the
- * worst-case claim.
+ * THE HONESTY CONTRACT: add() is the hot op and it is TRUE WORST-CASE O(1), zero-alloc -- one
+ * xoroshiro64* step (a second one only when the item can be kept) + one compare + one conditional
+ * store + one increment, INDEPENDENT of the number of items seen. There is NO rejection sampling
+ * (it would break worst-case O(1)); the index is a 64-bit draw scaled by one multiply, so the
+ * retention draw keeps a residual multiply bias, DISCLOSED in ADR 0026, not coded around. Because
+ * add() is worst-case O(1) (not amortized), there is NO max-single-op line -- the flat add line IS
+ * the worst-case claim.
  *
  * Algorithm R: `_n` is the total items seen. On add(v), during the FILL phase (`_n < k`) the value
  * is stored verbatim at `_store[_n]` and the RNG does NOT advance -- so two same-seed reservoirs
- * fed the same stream stay bit-identical. Once full (`_n >= k`) the RNG advances once, draws a
- * uniform index j in [0, n] inclusive by the HIGH bits `floor(s / 2^32 * (n + 1))` (NEVER
- * s % (n + 1) -- the NR LCG's low bits are weak), and if `j < k` overwrites `_store[j]`; then
- * `_n` increments. The keep-probability of the incoming item is exactly k / (n + 1) and every
- * retained item's probability stays uniform -- the classic Algorithm R invariant.
+ * fed the same stream stay bit-identical. Once full (`_n >= k`) the generator yields a 32-bit high
+ * word `hi`; with X = (n + 1) / 2^32, if `hi * X < k` a second word `lo` is drawn and the index is
+ * `j = floor((hi + lo / 2^32) * X)`, a 64-bit draw of j in [0, n] inclusive (by the HIGH bits,
+ * never a modulo); otherwise j >= k is already certain and the item is dropped without the second
+ * word. If `j < k` it overwrites `_store[j]`; then `_n` increments. Algorithm R keeps the incoming
+ * item with probability k / (n + 1) and every retained item's probability stays uniform -- the
+ * classic invariant, here up to the resolution of the 64-bit draw.
  *
- * PRNG: a per-instance Numerical Recipes LCG advanced as `s = (s * 1664525 + 1013904223) >>> 0`,
- * DUPLICATED inline (RandomSet's / AliasTable's idiom) so there is NO shared mutable module state
- * and tree shaking stays intact. The seed is a 2nd ctor arg (default 0x9e3779b1) stored in
- * `_seed`; reset() restores the generator to it (replaying the exact draw sequence), while
- * clear() empties the reservoir WITHOUT reseeding (RandomSet's clear() policy). Statistical, not
- * cryptographic.
+ * PRNG: a per-instance xoroshiro64* (Blackman + Vigna): 64 bits of state in two int32 words `_a`,
+ * `_b` (period 2^64 - 1; the all-zero state is excluded), each output word `Math.imul(a,
+ * 0x9E3779BB) >>> 0`, one step `b ^= a; a = rotl(a, 26) ^ b ^ (b << 9); b = rotl(b, 13)`.
+ * DUPLICATED inline in add() (no helper call) so there is NO shared mutable module state and tree
+ * shaking stays intact. Statistical, not cryptographic.
+ *
+ * Seeds: the seed is a 2nd ctor arg (default 0x9e3779b1), folded to uint32 and mixed ONCE in the
+ * ctor (fmix32 of the seed XOR two per-class constants, one per state word). reset() restores
+ * those mixed start words (replaying the exact draw sequence), while clear() empties the reservoir
+ * WITHOUT reseeding (RandomSet's clear() policy); the `seed` getter returns the CALLER's seed
+ * (uint32), not the mixed words. Because every seed is mixed, a counter is a fine seed source
+ * (seeds q and q + 1 give unrelated streams), and the same seed in another class gives an
+ * unrelated stream.
  *
  * Fail closed: the seen counter is capped at 2^53 via a `>=` ceiling guard in add() (throwing
- * rather than let `_n` alias its double neighbor -- a `>` would be off-by-one). Value contract
+ * rather than let `_n` alias its double neighbor -- a `>` would be off-by-one); 2^53 is where the
+ * COUNTER stops being exact, not the draw. A seed whose mixed state were all zero would throw at
+ * the ctor (it cannot happen: the two constants differ). Value contract
  * (typeof FIRST, IDENTICAL to RingDeque / MonoDeque / MinStack): a value must be typeof 'number'
  * AND not NaN (`v !== v`); +/-Infinity accepted; NaN / null / undefined / string / Symbol /
  * BigInt / object (incl. numeric valueOf) / boxed Number reject via a byte-identical no-op throw.
@@ -6314,7 +6358,7 @@ const RESERVOIR_MAX_K = 2 ** 31; // 2^31
 export class Reservoir {
     /**
      * @param {number} k    reservoir size; an integer in [1, 2^31] (EXACT, NOT power-of-two rounded).
-     * @param {number} [seed=0x9e3779b1]  RNG seed; any integer (coerced to uint32).
+     * @param {number} [seed=0x9e3779b1]  RNG seed; any integer (coerced to uint32, then mixed).
      */
     constructor(k, seed = 0x9e3779b1) {
         // typeof / integer / range guard FIRST so a Symbol / BigInt never reaches arithmetic
@@ -6329,11 +6373,20 @@ export class Reservoir {
         if (typeof seed !== 'number' || !Number.isInteger(seed)) {
             this._badSeed(seed);
         }
+        // Mix the seed into the two int32 state words, each with its own per-class constant. fmix32
+        // is a bijection with fmix32(0) = 0 and the two constants differ, so the pair is never all
+        // zero; the guard still fails closed (xoroshiro64* never leaves the all-zero state), thrown
+        // BEFORE any field is assigned or _store is allocated.
+        const a = _cuFmix32((seed ^ 0x52657376) | 0), b = _cuFmix32((seed ^ 0x6a09e667) | 0);
+        if ((a | b) === 0) throw new RangeError('[lite-o1] Reservoir seed mixing produced an all-zero state');
         this._k = k;
         this._store = new Float64Array(k); // the reservoir; _store[0.._size) is the live sample
         this._n = 0;                       // total items seen so far (a Number)
-        this._seed = seed >>> 0;           // the reset seed (reset() restores _s to this)
-        this._s = seed >>> 0;              // per-instance RNG word (never module state)
+        this._seed = seed >>> 0;           // the caller's seed (uint32; the seed getter returns it)
+        this._a = a;                       // xoroshiro64* state word s0 (int32, never module state)
+        this._b = b;                       // xoroshiro64* state word s1 (int32)
+        this._a0 = a;                      // mixed start words: reset() restores _a / _b to these
+        this._b0 = b;
     }
 
     /** Live reservoir fill = min(seen, k). O(1). */
@@ -6345,16 +6398,17 @@ export class Reservoir {
     /** Reservoir size k this instance was constructed for. O(1). */
     get capacity() { return this._k; }
 
-    /** The RNG seed reset() restores to (uint32). O(1). */
+    /** The caller's seed (uint32), not the mixed state words (reset() restores those). O(1). */
     get seed() { return this._seed; }
 
     /**
      * Feed one item into the stream. WORST-CASE O(1), zero-alloc. During the FILL phase (n < k)
-     * v is stored verbatim and the RNG does NOT advance; once full the RNG advances once, draws a
-     * uniform index j in [0, n] by the HIGH bits (floor(s / 2^32 * (n + 1)), NOT s % (n + 1)), and
-     * if j < k overwrites that slot. Fails closed: a non-clean value throws via _badValue (a
+     * v is stored verbatim and the RNG does NOT advance; once full one xoroshiro64* step yields the
+     * high word hi, and only if hi * (n + 1) / 2^32 < k a second step yields lo and the 64-bit
+     * draw j = floor((hi + lo / 2^32) * (n + 1) / 2^32) in [0, n] (never a modulo); if j < k it
+     * overwrites that slot. Fails closed: a non-clean value throws via _badValue (a
      * byte-identical no-op -- nothing is stored, `_n` unchanged); the seen counter reaching 2^53
-     * throws via _seenOverflow (a `>=` guard so `_n` stays integer-exact).
+     * throws via _seenOverflow (a `>=` guard so the COUNTER `_n` stays exact).
      * @param {number} v  a number and not NaN (+/-Infinity accepted).
      * @returns {Reservoir} this
      */
@@ -6364,10 +6418,16 @@ export class Reservoir {
         if (n >= RESERVOIR_MAX_SEEN) return this._seenOverflow();
         const k = this._k;
         if (n < k) { this._store[n] = v; this._n = n + 1; return this; }
-        const s = (this._s * 1664525 + 1013904223) >>> 0;
-        this._s = s;
-        const j = Math.floor(s / 4294967296 * (n + 1));
-        if (j < k) this._store[j] = v;
+        let a = this._a, b = this._b;
+        const hi = Math.imul(a, 0x9E3779BB) >>> 0, X = (n + 1) / 4294967296; // high draw word
+        b ^= a; a = ((a << 26) | (a >>> 6)) ^ b ^ (b << 9); b = (b << 13) | (b >>> 19);
+        if (hi * X < k) { // only then can j < k: draw the low word
+            const j = Math.floor((hi + (Math.imul(a, 0x9E3779BB) >>> 0) / 4294967296) * X);
+            b ^= a; a = ((a << 26) | (a >>> 6)) ^ b ^ (b << 9); b = (b << 13) | (b >>> 19);
+            if (j < k) this._store[j] = v;
+        }
+        this._a = a;
+        this._b = b;
         this._n = n + 1;
         return this;
     }
@@ -6389,17 +6449,18 @@ export class Reservoir {
 
     /**
      * Empty the reservoir in O(1): resets the seen counter only -- the store is left BYTE-IDENTICAL
-     * and the RNG word `_s` is NOT reset (clear empties the reservoir, it does not reseed the
-     * stream -- RandomSet's clear() policy). To restart the exact draw sequence use reset().
+     * and the RNG words `_a` / `_b` are NOT reset (clear empties the reservoir, it does not reseed
+     * the stream -- RandomSet's clear() policy). To restart the exact draw sequence use reset().
      */
     clear() { this._n = 0; }
 
     /**
-     * Reset in O(1): empties the reservoir AND restores the RNG word `_s` to the construction seed,
-     * so the next add() sequence replays the EXACT original draws (the reproducibility door). The
-     * store is left BYTE-IDENTICAL; only `_n` and `_s` change.
+     * Reset in O(1): empties the reservoir AND restores the RNG words `_a`, `_b` to their mixed
+     * start words (the state the constructor derived from the seed), so the next add() sequence
+     * replays the EXACT original draws (the reproducibility door). The store is left
+     * BYTE-IDENTICAL; only `_n`, `_a` and `_b` change.
      */
-    reset() { this._n = 0; this._s = this._seed; }
+    reset() { this._n = 0; this._a = this._a0; this._b = this._b0; }
 
     /**
      * Iterate the LIVE reservoir sample [0, size) in slot order, alloc-free. O(size) -- the
