@@ -137,8 +137,9 @@ function checkState(m, oracle, absent, tag, F) {
     if (!sameSeq(man, exp)) F.push(tag + ': manual next() yielded ' + (man.length / 2) + ', slot scan has ' + (exp.length / 2) + ' (or order differs)');
 }
 
-// WHITE-BOX hash replica (mirrors O1.js _cuFmix32 / _cuHash / _h1 / _h2). Used ONLY to build
-// colliding inputs; every construction below asserts the slot coverage it relies on.
+// WHITE-BOX hash replica (the same bits as the hash written out in O1.js CuckooMap _h1, _h2 and
+// _evict, and as _cuFmix32, which mixes the seeds). Used ONLY to build colliding inputs;
+// every construction below asserts the slot coverage it relies on.
 function fmix32(h) {
     h = h ^ (h >>> 16);
     h = Math.imul(h, 0x85ebca6b);

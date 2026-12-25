@@ -342,15 +342,16 @@ export function makeTagLane(member, n, seed, iters, warmup = 0) {
 }
 
 // ---- CuckooMap re-seed attribution lane (a SEPARATE, bounded, fail-closed lane) --
-// A local hash replica that MUST mirror O1.js CuckooMap (_cuFmix32 / _cuHash) so the
+// A local hash replica that MUST give the same bits as O1.js CuckooMap (_h1 / _h2) so the
 // collider search is exact. This is the SAME recipe test/witness.mjs uses to FORCE a
 // real re-seed: 9 keys sharing ONE (h1,h2) bucket pair fill that pair's 8 slots, and
 // the 9th trips MaxLoop -> the O(capacity) in-place re-seed. This lane is DISTINCT
 // from the D1/D8 ~0.5-load cells (which never reseed); it does not perturb them.
 //
-// SOURCE OF TRUTH: O1.js `_cuFmix32` (O1.js:3068) and `_cuHash` (O1.js:3088) are the
-// canonical hash; the two functions below are a byte-faithful COPY (verified against
-// O1.js today). If O1.js's hash ever drifts, this replica goes stale -- but the drift
+// SOURCE OF TRUTH: the hash written out in O1.js CuckooMap `_h1` and `_h2` (and a third
+// time in `_evict`), with the seeds mixed by `_cuFmix32`. The two functions below compute
+// the same hash in the helper form of 1.13.3.
+// If O1.js's hash ever drifts, this replica goes stale -- but the drift
 // is GUARDED, not silent: test/Bench.test.mjs asserts the real `m.seed` actually
 // changes when the lane runs, so a stale replica (colliders that no longer collide ->
 // no stall -> no re-seed) FAILS that test rather than shipping a wrong attribution.

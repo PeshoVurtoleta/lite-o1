@@ -68,13 +68,15 @@ domain the substrate CAN serve.
 - **`MaxLoop = 8 * ceil(log2(cap))`.** The eviction-chain bound. On hitting it, `set` attempts
   ONE in-place RE-SEED OPERATION (up to `CUCKOO_RESEED_TRIES = 32` candidate seed tries) before
   failing closed.
-- **splitmix / murmur-style integer finalizer, two per-instance seeds.** `_cuFmix32` (a
-  MurmurHash3 fmix over int32, ASCII hex constants) applied to the 53-bit key split into its
+- **splitmix / murmur-style integer finalizer, two per-instance seeds.** The
+  MurmurHash3 fmix32 steps (int32, ASCII hex constants) applied to the 53-bit key split into its
   low 32 bits + high 21 bits + sign, with two decorrelated seeds (`seed`, `seed2`) for the two
-  tables. All int32 math -- no coercion, no heap double, and every value crossing a call
-  boundary is forced to a tagged SMI (`| 0`) so the hot lookup allocates ZERO bytes (a boxed
-  `HeapNumber` from a `uint32 >= 2^31` return would otherwise scale scavenges with n -- caught
-  by the perf gate). Decorrelation is proven in practice by the differential fuzz not diverging.
+  tables. All int32 math, no coercion. The hash is written out three times, in `_h1`, `_h2` and
+  `_evict`, and the copies must stay equal. A shared helper would have to return the int32 hash,
+  and V8 allocates a heap number for an int32 outside its small-integer range at every call it
+  does not inline. Only a masked bucket index is returned. `_cuFmix32` mixes the seeds and is cold
+  path only. Decorrelation is proven in practice by the differential fuzz not diverging.
+  (Through v1.13.3 the hash was the helper `_cuHash`; see the addendum of 2026-12-25.)
 - **The stamp column `_stamp` (a `Uint16Array`) against the live `_epoch` is the ONLY
   emptiness signal.** `0` is a LEGAL key and any finite number a legal value, so emptiness can
   NEVER be a 0 key / value ("null is not zero"). A slot is live iff `_stamp[idx] === _epoch`,
@@ -255,3 +257,52 @@ public API is unchanged.
   preflight step (not identified), none before any tool run; before build e626ad6 / 4ddffd20,
   after build = the `O1.js` later committed as 38e26e4 / c461f320; one tool run per
   configuration, each of 3 driver runs per side.
+
+## Addendum 2026-12-25 -- the hash is written out in `_h1`, `_h2` and `_evict` (CUCKOO-PCBOX, LEDGER B1)
+
+Rulings: PROPOSAL-cuckoo-pcbox, option 1 of all six questions (maintainer, 2026-12-23). The public
+API, the results, the slot layout, the seeds and the errors are unchanged. No garbage-collection
+counts are given here, and no speed claim is made.
+
+"Small integer" below means a V8 Smi: [-2^30, 2^30) on a pointer-compressed engine (Chrome,
+Electron), [-2^31, 2^31) on 64-bit Node. Any other number that V8 has to hold as a tagged value is
+a heap number, which is an allocation.
+
+- **What was wrong through v1.13.3: three separate allocations in optimised (TurboFan) code.**
+  1. *The hash return.* `_cuHash` returned the full int32 hash, and the seed went in as an
+     argument. When V8 did not inline the call, a value outside the small-integer range became a
+     heap number. This one needs pointer compression: on 64-bit Node every int32 is a small integer.
+  2. *The moved entry in `_evict`.* `ck` and `cv` started from the untyped arguments and were then
+     reloaded from the Float64 columns. V8 kept them tagged, so every moved key or value that was
+     not a small integer became a heap number. Node is affected too.
+  3. *Negating a key.* In the hash, `a` started from the untyped argument and was then assigned
+     `-a`. V8 kept it tagged, so every hash of a large negative key allocated, in `get`, `has`,
+     `set` and `delete`. Node is affected too.
+- **What changed.** `_cuHash` is gone. The hash is written out in `_h1`, in `_h2` and in the loop of
+  `_evict`, so no int32 hash crosses a call. Four unary `+` make V8 keep plain doubles: `a = +k` in
+  `_h1` and in `_h2`, `ck = +k` and `cv = +v` in `_evict`. The `+` signs look redundant and are not.
+  The three copies must stay equal, the seed apart: a lookup finds a moved key only if they agree.
+- **What it costs.** Three copies to keep in step, and a longer `_evict`: 484 bytes of bytecode, from
+  245, which is over V8's default limit for inlining one function
+  (`--max-inlined-bytecode-size=460`, d8 15.7.37 `--help`).
+- **What can still allocate, on both engines.**
+  - `get` of a value that is not a small integer (a fraction, a large number, -0, an infinity). This
+    change does not touch that. The cause is not known (LEDGER B3).
+  - A large key, or a large or fractional value, that the calling loop computes or reads from a
+    `Float64Array`. A plain function that V8 does not inline allocates with such arguments too, so
+    a call V8 does not inline can explain part of it; which call that is was not shown. Numbers
+    that already exist as heap numbers (elements of an ordinary array) and small integers are not
+    affected.
+  - Warm-up code. The claim above is about TurboFan. In code from Maglev, V8's middle compiler,
+    large negative keys, and evictions that move large keys or fractional values, still allocate.
+  - `forEach`: each key and value outside the small-integer range that is passed to a callback V8
+    does not inline.
+  - The re-seed: its two snapshot arrays, by design.
+- **Gates.** `npm run torture:d8` runs `test/d8/cuckoo-nat.mjs` on a pointer-compressed d8 with
+  natural tier-up, on two seeds, with V8's default flags and with inlining off. Two must-fail arms
+  put the 1.13.3 `_evict` and the 1.13.3 hash back. Without such a d8 the lane prints `D8 SKIP`.
+  `test/CuckooMapAlloc.test.js` (`npm test`) covers causes 2 and 3 on Node; it cannot see cause 1.
+  Both gates read keys and values from ordinary arrays, so the `Float64Array` limit is documented
+  and not gated.
+- **Where this was found.** Research burst of 2026-12-23, on d8 15.7.37 (pointer-compressed) and
+  Node v26.8.2, darwin-arm64. Not run inside Chrome or Electron.

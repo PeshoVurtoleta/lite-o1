@@ -1,7 +1,8 @@
 // test/d8/seeds.mjs -- the seed choice of the pointer-compressed d8 lane
 // (SPEC-A4 S5 / A-3; RNG seeds: SPEC-sampler-1140 R-10). Exports only: o1-pc.mjs
-// runs on them in d8 and test/D8Seeds.test.js checks the choice on Node, so a seed
-// edit that quietly turns the lane into a no-op fails CI.
+// (CUCKOO_PC_SEED and the RNG seeds) and cuckoo-nat.mjs (both CuckooMap seeds, one per
+// process) run on them in d8, and test/D8Seeds.test.js checks the choice on Node, so a
+// seed edit that quietly turns the lane into a no-op fails CI.
 //
 // On a pointer-compressed V8 a Smi is 31 bits: a value outside [-2^30, 2^30) in
 // a field is a Double field (per MAP, not per instance), and passing it to a

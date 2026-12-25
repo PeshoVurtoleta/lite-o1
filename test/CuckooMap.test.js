@@ -31,7 +31,8 @@ import { CuckooMap, VERSION } from '../O1.js';
 // A thrown error whose MESSAGE starts with the [lite-o1] tag.
 const litO1 = (e) => e instanceof Error && /^\[lite-o1]/.test(e.message);
 
-// --- WHITE-BOX hash replica: MUST mirror O1.js CuckooMap._cuFmix32 / _cuHash / _h1 / _h2 --
+// --- WHITE-BOX hash replica: MUST give the same bits as the hash written out in O1.js
+// CuckooMap _h1, _h2 and _evict (three copies there), and as _cuFmix32, which mixes the seeds --
 // Used only to FORCE collisions (re-seed / eviction white-box) and to build the bounded-probe
 // model. If the shipped hash changes, update these in lockstep.
 function fmix32(h) {

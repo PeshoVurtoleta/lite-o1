@@ -3180,16 +3180,15 @@ const CUCKOO_KEY_MAX = 9007199254740991; // 2^53 - 1
 const CUCKOO_RESEED_TRIES = 32;
 
 /**
- * MurmurHash3 32-bit finalizer (fmix32). Pure, branch-free, zero-alloc. Every internal
- * step stays in int32 (Math.imul + XOR + the unsigned shift), and the RESULT is returned
- * as a SIGNED int32 (`| 0`) so, on 64-bit Node (32-bit Smis), it is always a tagged SMI --
- * never a boxed HeapNumber at the call boundary (a uint32 >= 2^31 would box, and that box
- * scales with n on the hot path).
- * Pointer-compressed engines have 31-bit Smis; no "never boxes" claim is made for them.
- * The low bits are bit-identical to `>>> 0`, and every consumer masks / XORs, so
- * signedness is irrelevant to the bucket. Cold constants are plain hex (ASCII-safe).
+ * MurmurHash3 32-bit finalizer (fmix32). Pure and branch-free. COLD PATH ONLY: it mixes the
+ * seeds in the constructors of CuckooMap, RandomSet, AliasTable and Reservoir, and in the
+ * CuckooMap re-seed. The hot CuckooMap hash does not call it: _h1, _h2 and _evict each hold
+ * the same steps written out (see _h1 for the reason).
+ * The result is a SIGNED int32 (`| 0`). On a pointer-compressed engine (Chrome, Electron:
+ * 31-bit Smis) a result outside [-2^30, 2^30) can be a heap number at a call V8 does not
+ * inline, so do not call this from a hot method. Constants are plain hex (ASCII-safe).
  * @param {number} h  an int32
- * @returns {number}  a well-mixed SIGNED int32 (an SMI on 64-bit Node)
+ * @returns {number}  a well-mixed SIGNED int32
  */
 function _cuFmix32(h) {
     h = h ^ (h >>> 16);
@@ -3198,29 +3197,6 @@ function _cuFmix32(h) {
     h = Math.imul(h, 0xc2b2ae35);
     h = h ^ (h >>> 16);
     return h | 0;
-}
-
-/**
- * Hash a 53-bit signed integer key with an int32 seed to a SIGNED int32 bucket hash (an SMI
- * on 64-bit Node). The key is split into its low 32 bits (ToUint32 = a mod 2^32) and its high
- * bits (0..2^21), folded with the sign, and finalized -- all in int32 math, so a hot lookup
- * allocates nothing and produces no heap double. Every value crossing a call boundary is
- * forced to a signed int32 (`| 0`): a tagged SMI on 64-bit Node (32-bit Smis). Two
- * decorrelated sub-hashes come from the two per-instance seeds (proven
- * non-colliding-in-practice by the differential fuzz).
- * @param {number} key   a safe integer, |key| <= 2^53
- * @param {number} seed  an int32 seed
- * @returns {number}     a SIGNED int32 (an SMI on 64-bit Node); mask with (B-1) for the bucket index
- */
-function _cuHash(key, seed) {
-    let neg = 0;
-    let a = key;
-    if (a < 0) { a = -a; neg = 1; }
-    const lo = a >>> 0;                 // low 32 bits (ToUint32 -> a mod 2^32)
-    const hi = (a - lo) / 4294967296;   // high 21 bits, exact (a - lo divisible by 2^32)
-    let h = _cuFmix32((seed ^ lo) | 0);                       // SMI arg + SMI return on 64-bit Node (32-bit Smis)
-    h = (h ^ Math.imul(hi | 0, 0x9e3779b1)) ^ neg;            // int32 (fold high word + sign)
-    return _cuFmix32(h | 0);                                  // SMI arg + SMI return on 64-bit Node (32-bit Smis)
 }
 
 /**
@@ -3260,9 +3236,20 @@ function _cuHash(key, seed) {
  * mutation is a byte-identical no-op. get / has / delete NEVER throw (a bad / absent key
  * reads as undefined / false).
  *
- * The only allocators are the constructor, the per-protocol [Symbol.iterator], and the
- * rare O(capacity) re-seed (its snapshot arrays) -- set / get / has / delete allocate
- * ZERO bytes on their hot bodies.
+ * The only allocators written in this class are the constructor, the per-protocol
+ * [Symbol.iterator], and the rare O(capacity) re-seed (its snapshot arrays).
+ *
+ * Once V8 has optimised them (TurboFan), set / get / has / delete, evictions included,
+ * allocate nothing, except heap numbers in two cases. Which ones depends on the calling
+ * loop, and the place inside V8 was not found:
+ *   - get() of a value outside the small-integer range (a fraction, a large number, -0, an
+ *     infinity).
+ *   - any of the four methods, given a large key, or set() given a large or fractional value,
+ *     that the calling loop computes or reads from a Float64Array. Small integers, and
+ *     numbers that already exist as heap numbers (elements of an ordinary array), do not.
+ * The small-integer range is 32 bits on 64-bit Node and 31 bits on Chrome / Electron.
+ * forEach() passes each key and value to the callback: when V8 does not inline that
+ * callback, one outside the small-integer range can be a heap number too.
  */
 export class CuckooMap {
     /**
@@ -3296,9 +3283,11 @@ export class CuckooMap {
         // MaxLoop ~ 8 * log2(cap): the eviction-chain bound before an in-place re-seed.
         this._maxLoop = 8 * Math.max(1, Math.ceil(Math.log2(this._cap + 1)));
         this._size = 0;
-        // Per-instance seeds, kept as SIGNED int32 fields so that, on 64-bit Node (32-bit Smis),
-        // a hot _h1 / _h2 reads a tagged SMI, never a boxed HeapNumber. Default is deterministic
-        // (reproducible); an optional uint32 override is accepted (coerced to its int32 bit pattern).
+        // Per-instance seeds, kept as SIGNED int32 fields: small integers on 64-bit Node; on a
+        // pointer-compressed engine a seed outside [-2^30, 2^30) makes the field a double field.
+        // The hash reads them straight into int32 math and never passes them to a call. Default is
+        // deterministic (reproducible); an optional uint32 override is accepted (coerced to its
+        // int32 bit pattern).
         let s;
         if (seed === undefined) {
             s = _cuFmix32(total | 0);
@@ -3328,11 +3317,49 @@ export class CuckooMap {
     /** Current load factor: size / capacity, in [0, 1]. O(1). */
     get load() { return this._size / this._cap; }
 
-    /** @private table-0 bucket index for key k. */
-    _h1(k) { return _cuHash(k, this._seed) & this._mask; }
+    /**
+     * @private table-0 bucket index for key k (a safe integer). |k| is split into its low 32
+     * bits and its high 21 bits; the low bits and the seed go through the fmix32 steps, the high
+     * bits and the sign are folded in, and the steps run again. All of it is int32 math. Two
+     * decorrelated sub-hashes come from the two per-instance seeds (proven
+     * non-colliding-in-practice by the differential fuzz).
+     *
+     * THREE COPIES of this hash exist -- here, in _h2 and in _evict -- and they MUST STAY EQUAL,
+     * the seed apart: a lookup only finds a key that _evict moved if all three agree. They are
+     * written out because a shared helper has to return the int32 hash, and V8 allocates a heap
+     * number for an int32 outside the small-integer range at every call it does not inline. Here
+     * only the masked bucket index, a small integer, is returned.
+     *
+     * The `+` in `+k` matters. `a` is assigned twice; started from the untyped argument, V8 keeps
+     * it as a tagged value and allocates a heap number for each large negative key. `+k` starts
+     * it as a plain double.
+     */
+    _h1(k) {
+        let a = +k, neg = 0;
+        if (a < 0) { a = -a; neg = 1; }
+        const lo = a >>> 0;                 // low 32 bits of |k|
+        let h = this._seed ^ lo;
+        h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+        h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+        h = h ^ (h >>> 16) ^ Math.imul(((a - lo) / 4294967296) | 0, 0x9e3779b1) ^ neg; // high 21 bits (exact) + sign
+        h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+        h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+        return (h ^ (h >>> 16)) & this._mask;
+    }
 
-    /** @private table-1 bucket index for key k. */
-    _h2(k) { return _cuHash(k, this._seed2) & this._mask; }
+    /** @private table-1 bucket index for key k: the hash of _h1 with _seed2. Keep the copies equal. */
+    _h2(k) {
+        let a = +k, neg = 0;
+        if (a < 0) { a = -a; neg = 1; }
+        const lo = a >>> 0;                 // low 32 bits of |k|
+        let h = this._seed2 ^ lo;
+        h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+        h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+        h = h ^ (h >>> 16) ^ Math.imul(((a - lo) / 4294967296) | 0, 0x9e3779b1) ^ neg; // high 21 bits (exact) + sign
+        h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+        h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+        return (h ^ (h >>> 16)) & this._mask;
+    }
 
     /**
      * Insert / update k -> v. AMORTIZED O(1), zero-alloc on the common path. Returns this.
@@ -3480,7 +3507,9 @@ export class CuckooMap {
      * resident (rotating which slot, for spread), carries the displaced entry to ITS
      * alternate table / bucket, and repeats up to MaxLoop. On MaxLoop it stores the still-
      * homeless entry in _pk/_pv (a REAL pre-existing entry, distinct from the new key) and
-     * returns false so the caller can re-seed. Zero-alloc: all state is number locals.
+     * returns false so the caller can re-seed. Zero-alloc once optimised: all state is number
+     * locals, and the carried entry's hash is written out in the loop (the third copy, see _h1),
+     * so inside the loop no carried key, value or hash crosses a call.
      * @returns {boolean} true iff placed within MaxLoop
      */
     _evict(k, v, b1, b2) {
@@ -3490,7 +3519,9 @@ export class CuckooMap {
         // chain by kicking from table-0 b1; each displaced resident is carried to ITS OWN
         // alternate table / bucket. `b2` is unused here (documented in the signature for the
         // caller's intent) because the new key's table-1 bucket was already probed full.
-        let ck = k, cv = v, ti = 0, bb = b1;
+        // `+k` / `+v` keep the carried entry in plain doubles: started from the untyped arguments,
+        // V8 keeps ck / cv tagged and allocates a heap number for each large or fractional one moved.
+        let ck = +k, cv = +v, ti = 0, bb = b1;
         for (let n = 0; n < maxLoop; n++) {
             const base = ti === 0 ? bb * 4 : fourB + bb * 4;
             for (let s = 0; s < 4; s++) {
@@ -3503,7 +3534,17 @@ export class CuckooMap {
             keys[vidx] = ck; vals[vidx] = cv; // stamp[vidx] stays live
             ck = tk; cv = tv;
             ti ^= 1; // hop to the carried entry's alternate table
-            bb = ti === 0 ? this._h1(ck) : this._h2(ck);
+            // the hash of _h1 / _h2, written out: keep the three copies equal
+            let ea = ck, eneg = 0;
+            if (ea < 0) { ea = -ea; eneg = 1; }
+            const elo = ea >>> 0;
+            let eh = (ti === 0 ? this._seed : this._seed2) ^ elo;
+            eh = Math.imul(eh ^ (eh >>> 16), 0x85ebca6b);
+            eh = Math.imul(eh ^ (eh >>> 13), 0xc2b2ae35);
+            eh = eh ^ (eh >>> 16) ^ Math.imul(((ea - elo) / 4294967296) | 0, 0x9e3779b1) ^ eneg;
+            eh = Math.imul(eh ^ (eh >>> 16), 0x85ebca6b);
+            eh = Math.imul(eh ^ (eh >>> 13), 0xc2b2ae35);
+            bb = (eh ^ (eh >>> 16)) & this._mask;
         }
         this._pk = ck; this._pv = cv; // still homeless: hand to the re-seed
         return false;

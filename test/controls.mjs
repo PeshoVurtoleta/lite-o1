@@ -31,10 +31,15 @@
  *   - ARMED major (`=major`): one gc() inside the phase-2b window; maxMajor 0 -> non-zero.
  *   - ARMED pause (`=pause`): maxPauseMs forged to 50; the pause is REPORT-ONLY (D8),
  *     so this run must still EXIT 0.
- *   - ARMED d8 (`LITE_O1_TORTURE_BREAK=d8 node test/d8/lane.mjs`): the pointer-
- *     compressed d8 lane boxes per op in the cuckoo-pc window; must exit non-zero,
- *     or exit 0 with a `D8 SKIP` line on stderr when no PC d8 exists (then this driver
- *     still prints ok but writes a SKIP note to stderr; a SKIP is never a silent pass).
+ *   - ARMED d8 / d8-oldevict / d8-oldhash (`LITE_O1_TORTURE_BREAK=<arm> node test/d8/lane.mjs`,
+ *     SPEC-cuckoo-pcbox C-4): the pointer-compressed d8 lane must exit non-zero, never print
+ *     `D8 ok`, and the set of windows it names in its `D8 FAIL` lines must EQUAL the arm's:
+ *       d8           one box per op in the cuckoo-pc window of o1-pc.mjs: that window, inlined run;
+ *       d8-oldevict  the _evict of 1.13.3 in the two default natural runs: `evict`, both seeds;
+ *       d8-oldhash   the hash of 1.13.3 in the two no-inlining natural runs: all four gated
+ *                    windows, both seeds.
+ *     Or exit 0 with a `D8 SKIP` line on stderr when no PC d8 exists (then this driver
+ *     still prints ok but writes one SKIP note per arm to stderr; a SKIP is never a silent pass).
  *   - ARMED cuck-clear (`=cuck-clear`, SPEC-B1 T5): a retained per-op allocation in the two
  *     CuckooMap clear lanes ONLY ('CuckooMap clear' = the epoch bump, 'CuckooMap clear wrap' =
  *     the forced wrap refill): non-zero exit, no "| ok (", and stderr names BOTH lanes on their
@@ -73,11 +78,29 @@ function runWith(mode) {
 
 const D8_LANE = new URL('./d8/lane.mjs', import.meta.url).pathname;
 
-/** Run the d8 lane armed (LITE_O1_TORTURE_BREAK=d8). */
-function runD8Armed() {
-    const env = Object.assign({}, process.env, { LITE_O1_TORTURE_BREAK: 'd8' });
+/**
+ * Run the d8 lane armed with `mode`. It must exit non-zero, never print "D8 ok", and the windows named
+ * by its "D8 FAIL <run> <window> window: ..." lines must be exactly `want` ('<run> <window>' each).
+ * No pointer-compressed d8: exit 0 with a "D8 SKIP" line -> one NOTE here, the arm is not proven.
+ */
+function d8Arm(mode, want) {
+    const env = Object.assign({}, process.env, { LITE_O1_TORTURE_BREAK: mode });
     const res = spawnSync(process.execPath, [D8_LANE], { env, encoding: 'utf8' });
-    return { code: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
+    const code = res.status, stdout = res.stdout || '', stderr = res.stderr || '';
+    if (code === 0) {
+        if (!/^D8 SKIP /m.test(stderr)) fail('LITE_O1_TORTURE_BREAK=' + mode + ' lane exited 0 without a "D8 SKIP" line on stderr -- the d8 gate is decorative\n' + stderr);
+        process.stderr.write('controls: NOTE -- ' + mode + ' arm SKIPPED (no pointer-compressed d8); not proven here\n');
+        return;
+    }
+    if (/^D8 ok$/m.test(stdout)) fail('LITE_O1_TORTURE_BREAK=' + mode + ' printed an ok verdict on a failing run');
+    const got = [];
+    for (const line of stderr.split('\n')) {
+        if (!line.startsWith('D8 FAIL ')) continue;
+        const m = /^D8 FAIL (.+?) window: \d+ scavenges per /.exec(line);
+        if (m === null || !want.includes(m[1]) || got.includes(m[1])) fail(mode + ' arm also failed for an unrelated reason: ' + line + '\n' + stderr);
+        got.push(m[1]);
+    }
+    for (const w of want) if (!got.includes(w)) fail(mode + ' arm failed without the "' + w + '" window gate firing\n' + stderr);
 }
 
 function fail(msg) {
@@ -150,18 +173,11 @@ if (process.env.LITE_O1_TORTURE_BREAK === '1') {
     if (r.code !== 0) fail('LITE_O1_TORTURE_BREAK=pause exited ' + r.code + ' (expected 0: maxPauseMs is report-only)\n' + r.stderr);
 }
 
-// 8. d8: armed lane exits non-zero, or SKIPs (no pointer-compressed d8) with a stderr line.
-{
-    const r = runD8Armed();
-    if (r.code === 0) {
-        if (!/D8 SKIP/.test(r.stderr)) fail('LITE_O1_TORTURE_BREAK=d8 lane exited 0 without a "D8 SKIP" line on stderr -- the d8 gate is decorative\n' + r.stderr);
-        process.stderr.write('controls: NOTE -- d8 arm SKIPPED (no pointer-compressed d8); not proven here\n');
-    } else {
-        if (/^D8 ok$/m.test(r.stdout)) fail('LITE_O1_TORTURE_BREAK=d8 printed an ok verdict on a failing run');
-        if (!/^D8 FAIL inlined cuckoo-pc window: \d+ scavenges per 1e6 ops/m.test(r.stderr)) fail('d8 arm failed without the cuckoo-pc window gate firing\n' + r.stderr);
-        if (/^D8 FAIL (?!inlined cuckoo-pc window)/m.test(r.stderr)) fail('d8 arm also failed for an unrelated reason\n' + r.stderr);
-    }
-}
+// 8. d8 lane arms (SPEC-cuckoo-pcbox C-4): each fails with exactly its own window set, or SKIPs
+//    (no pointer-compressed d8) with a stderr line.
+d8Arm('d8', ['inlined cuckoo-pc']);
+d8Arm('d8-oldevict', ['smi', 'pc'].map((s) => 'natural default seed=' + s + ' evict'));
+d8Arm('d8-oldhash', ['smi', 'pc'].flatMap((s) => ['delset', 'rest', 'neg', 'evict'].map((w) => 'natural no-inlining seed=' + s + ' ' + w)));
 
 // 9. cuck-clear (SPEC-B1 T5): only the two CuckooMap clear lanes are armed. The run must exit
 //    non-zero, must NOT print an "ok" verdict, and must name each lane on its own alloc line

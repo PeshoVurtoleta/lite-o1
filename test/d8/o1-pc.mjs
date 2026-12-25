@@ -1,7 +1,7 @@
 // test/d8/o1-pc.mjs -- the pointer-compressed d8 lane script (SPEC-A4 S5 + S7).
 // d8 ONLY (module mode; it uses %-natives). test/d8/lane.mjs runs it as
 //   d8 --allow-natives-syntax --expose-gc --trace-gc --min-semi-space-size=1
-//      --max-semi-space-size=1 [--no-turbo-inlining] o1-pc.mjs -- part=<smi|pc> [arm=cuckoo-pc]
+//      --max-semi-space-size=1 [--no-turbo-inlining] o1-pc.mjs -- [arm=cuckoo-pc]
 // d8 has no heap-usage API: the lane COUNTS `Scavenge` lines between the
 // `MARK begin <w>` / `MARK end` print()s (print and --trace-gc share stdout, so
 // the order is exact). On a pointer-compressed V8 a Smi is 31 bits; a value
@@ -11,11 +11,10 @@
 //
 // Field representation is PER MAP (a4-probes.log c): once an out-of-band CuckooMap
 // exists, the in-band one's _seed / _seed2 are Double fields too, and the methods'
-// code deopts and re-tiers on the new map. So the two CuckooMap seeds run in
-// SEPARATE d8 processes:
-//   part=smi  cuckoo-smi  CuckooMap(4096, CUCKOO_SMI_SEED), fields Smi
-//             box         positive control
-//   part=pc   cuckoo-pc   CuckooMap(4096, CUCKOO_PC_SEED), _seed / _seed2 Double
+// code deopts and re-tiers on the new map. So one process holds one CuckooMap seed:
+// here the out-of-band one. The in-band seed, and CuckooMap under natural tier-up on
+// both seeds, are in cuckoo-nat.mjs. Windows:
+//             cuckoo-pc   CuckooMap(4096, CUCKOO_PC_SEED), _seed / _seed2 Double
 //             randomset   RandomSet removeRandom + add + sample; the int32 RNG word
 //                         starts non-Smi
 //             alias       AliasTable sample; same
@@ -51,16 +50,14 @@
 // visits are read OUTSIDE the windows. The only intended box is the box control
 // (and the cuckoo-pc window when armed: arm=cuckoo-pc, LITE_O1_TORTURE_BREAK=d8).
 import { CuckooMap, RandomSet, AliasTable, Reservoir, BitSet } from '../../O1.js';
-import { CUCKOO_PC_SEED, CUCKOO_SMI_SEED, RANDOMSET_SEED, ALIAS_SEED, RESERVOIR_SEED } from './seeds.mjs';
+import { CUCKOO_PC_SEED, RANDOMSET_SEED, ALIAS_SEED, RESERVOIR_SEED } from './seeds.mjs';
 
 const ARGS = typeof globalThis.arguments !== 'undefined' ? Array.from(globalThis.arguments) : [];
-let PART = '', ARM = '';
+let ARM = '';
 for (const a of ARGS) {
-  if (a === 'part=smi' || a === 'part=pc') PART = a.slice(5);
-  else if (a === 'arm=cuckoo-pc') ARM = 'cuckoo-pc';
-  else throw new Error('o1-pc.mjs: unknown argument ' + JSON.stringify(a) + ' (known: part=smi, part=pc, arm=cuckoo-pc)');
+  if (a === 'arm=cuckoo-pc') ARM = 'cuckoo-pc';
+  else throw new Error('o1-pc.mjs: unknown argument ' + JSON.stringify(a) + ' (known: arm=cuckoo-pc)');
 }
-if (PART === '') throw new Error('o1-pc.mjs: part=smi or part=pc is required');
 
 const WARM = 200000;
 const POST = 1000000;
@@ -428,34 +425,29 @@ function bitsetWindow() {
   FACTS.push('bitset ref=' + ref.join(',') + ' refGH=' + refG.join(',') + ' prev=' + Array.from(rPrev).join(',') + ' band=' + (BS_BAND.length - BS_BAND.filter((x) => x.endsWith('!')).length) + '/' + BS_BAND.length + ' nonSmi [' + BS_BAND.join(' ') + '] sink=' + Array.from(BSINK).join(','));
 }
 
-if (PART === 'smi') {
-  // No out-of-band CuckooMap is ever built in this process.
-  cuckooWindow('cuckoo-smi', CUCKOO_SMI_SEED, 0, -881690865, true, false);
-} else {
-  cuckooWindow('cuckoo-pc', CUCKOO_PC_SEED, 1073741825, -1998157557, false, ARM === 'cuckoo-pc');
+cuckooWindow('cuckoo-pc', CUCKOO_PC_SEED, 1073741825, -1998157557, false, ARM === 'cuckoo-pc');
 
-  const rs = new RandomSet(64, 64, RANDOMSET_SEED);
-  for (let k = 0; k < 64; k++) rs.add(k);
-  rngWindow('randomset', rs, rsOps, 2);
-  let rsAll = 0;
-  for (let k = 0; k < 64; k++) if (rs.has(k)) rsAll++;
-  check(SINK[4] === 2203000 && SINK[5] === 2203000, 'randomset: in-range answers ' + SINK[4] + ' / ' + SINK[5] + ' (want 2203000)');
-  check(rs.size === 64 && rsAll === 64, 'randomset: final size ' + rs.size + ', members ' + rsAll + ' (want 64 / 64)');
+const rs = new RandomSet(64, 64, RANDOMSET_SEED);
+for (let k = 0; k < 64; k++) rs.add(k);
+rngWindow('randomset', rs, rsOps, 2);
+let rsAll = 0;
+for (let k = 0; k < 64; k++) if (rs.has(k)) rsAll++;
+check(SINK[4] === 2203000 && SINK[5] === 2203000, 'randomset: in-range answers ' + SINK[4] + ' / ' + SINK[5] + ' (want 2203000)');
+check(rs.size === 64 && rsAll === 64, 'randomset: final size ' + rs.size + ', members ' + rsAll + ' (want 64 / 64)');
 
-  const at = new AliasTable([1, 2, 3, 4, 5, 6, 7, 8], ALIAS_SEED);
-  rngWindow('alias', at, atOps, 1);
-  check(SINK[6] === 2203000, 'alias: in-range answers ' + SINK[6] + ' (want 2203000)');
-  check(SINK[7] === ALIAS_COLSUM, 'alias: column checksum ' + SINK[7] + ' (want ' + ALIAS_COLSUM + ')');
+const at = new AliasTable([1, 2, 3, 4, 5, 6, 7, 8], ALIAS_SEED);
+rngWindow('alias', at, atOps, 1);
+check(SINK[6] === 2203000, 'alias: in-range answers ' + SINK[6] + ' (want 2203000)');
+check(SINK[7] === ALIAS_COLSUM, 'alias: column checksum ' + SINK[7] + ' (want ' + ALIAS_COLSUM + ')');
 
-  const rv = new Reservoir(64, RESERVOIR_SEED);
-  for (let k = 0; k < 64; k++) rv.add(k);
-  reservoirWindow('reservoir', rv, rvOps);
-  check(SINK[9] === 2203000, 'reservoir: ops ' + SINK[9] + ' (want 2203000)');
-  check(SINK[8] === RESERVOIR_GETSUM, 'reservoir: get checksum ' + SINK[8] + ' (want ' + RESERVOIR_GETSUM + ')');
-  check(rv.size === 64, 'reservoir: final size ' + rv.size + ' (want 64)');
+const rv = new Reservoir(64, RESERVOIR_SEED);
+for (let k = 0; k < 64; k++) rv.add(k);
+reservoirWindow('reservoir', rv, rvOps);
+check(SINK[9] === 2203000, 'reservoir: ops ' + SINK[9] + ' (want 2203000)');
+check(SINK[8] === RESERVOIR_GETSUM, 'reservoir: get checksum ' + SINK[8] + ' (want ' + RESERVOIR_GETSUM + ')');
+check(rv.size === 64, 'reservoir: final size ' + rv.size + ' (want 64)');
 
-  bitsetWindow();
-}
+bitsetWindow();
 
 // ---- box: the positive control (the counter is blind if this reads < 2) -------
 function boxes(n) { for (let i = 0; i < n; i++) { BOX[0] = i + 0.5; SINK[15] = (SINK[15] + (BOX[0] | 0)) | 0; } }
@@ -469,5 +461,5 @@ check(SINK[15] === BOX_SUM, 'box: sink ' + SINK[15] + ' (want ' + BOX_SUM + ')')
 for (const f of FACTS) print('FACT ' + f);
 print('TIER ' + TIER.join(' '));
 for (const f of FAILS) print('CHECK FAIL ' + f);
-print('RESULT ok=' + (FAILS.length === 0) + ' part=' + PART + ' arm=' + (ARM || '-') + ' checks=' + FAILS.length +
+print('RESULT ok=' + (FAILS.length === 0) + ' arm=' + (ARM || '-') + ' checks=' + FAILS.length +
   ' sink=' + Array.from(SINK).join(','));
