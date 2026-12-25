@@ -6,7 +6,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `CuckooMap` made heap numbers in optimised code, on Node and on pointer-compressed V8 (the build type Chrome and
+  Electron use). Published 1.13.3 has this defect; the fix is in the repository and not released yet. Results were
+  correct. Earlier versions were not measured. A large number here is one outside [-2^31, 2^31) on 64-bit Node, or
+  outside [-2^30, 2^30) on pointer-compressed V8. In 1.13.3 these cases allocate:
+  - on both: `get`, `has`, `set` and `delete` of a large negative key, on every call;
+  - on both: a `set` that moves other entries (an eviction), when a moved key is large or a moved value is
+    fractional;
+  - on pointer-compressed V8 only: a loop of `delete` + `set`, with small keys too.
+
+  The hash is now written out in `_h1`, `_h2` and `_evict`, so only a bucket index is returned, and four unary `+`
+  keep the key, the moved key and the moved value as plain doubles. Results, public API, slot layout and seeds are
+  unchanged. `_cuHash` is gone. Speed was not compared. See `LEDGER.md` B1 (repository only) and ADR 0017.
+
 ### Tests
+
+- New `test/CuckooMapAlloc.test.js`: on Node, large negative keys and evictions with fractional values make at most 2
+  minor GCs per window of 1e6, with a box control and a 1.13.3-hash control.
+- New `test/CuckooMapHashQa.test.js`: every edge key (0, -0, the neighbours of 2^31 and 2^32, 2^53 - 1, both signs) is
+  moved by an eviction in both directions, then found, updated and deleted, against a `Map` and a BigInt hash model.
+- New `test/D8LaneNatural.test.js`: checks the natural-tier part of the d8 lane with a fake d8.
+- `npm run torture:d8`: the CuckooMap Smi-seed inlined window is replaced by four natural tier-up runs of the new
+  `test/d8/cuckoo-nat.mjs` (default flags and inlining off, each with a Smi and a non-Smi seed: delset, rest, neg,
+  evict).
+- `npm run torture:controls`: two new must-fail arms, `d8-oldevict` and `d8-oldhash`.
 
 - `npm run budget` (repo tooling): the `o1` stamp in `test/budget/limits.json` is now checked against the `O1.js`
   the tool measures. A stale stamp fails `--gate-only` (exit 1) and is a `WARN` on the full run and under
@@ -42,19 +67,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Known issues
 
-- `CuckooMap` is not zero-GC for every key and value. Results are correct. Present in 1.13.3; earlier versions were
-  not measured. A large key here is one outside [-2^31, 2^31) on 64-bit Node, or outside [-2^30, 2^30) on
-  pointer-compressed V8 (the build type Chrome and Electron use). These cases allocate:
-  - on both: `get`, `has`, `set` and `delete` of a large negative key, on every call;
-  - on both: a `set` that moves other entries (an eviction), when a moved key is large or a moved value is
-    fractional;
-  - on pointer-compressed V8 only: a loop of `delete` + `set`, with small keys too, about 12 bytes per iteration
-    (the size of one number).
+- `CuckooMap`, with the fix above, can still allocate. On both engines:
+  - `get` of a value outside the small-integer range (a fraction, a large number, `-0`, an infinity), one number per
+    call in the loops measured (`LEDGER.md` B3, cause unknown);
+  - a large key, or a large or fractional value, that the calling loop computes or reads from a `Float64Array`;
+  - `forEach` with a callback V8 does not inline.
 
-  An earlier text of this entry, in the repository but in no release, said that Node is not affected. That was wrong.
-  Measured on 2026-12-23 with default flags on Node v26.8.2 and a pointer-compressed d8 15.7.37, at least 3 runs per
-  case, not inside a browser, with keys stored in an ordinary array. A fix is planned for the next release. See
-  `LEDGER.md` B1 (repository only).
+  Also: warm-up (Maglev) code still allocates for large negative keys and for evictions that move large keys or
+  fractional values, and the re-seed allocates its snapshot arrays by design. Not run inside Chrome or Electron.
+
+  An earlier text of this entry, in the repository but in no release, said that Node is not affected by the 1.13.3
+  defect. That was wrong.
 
 ## [1.13.3] - 2026-12-10
 

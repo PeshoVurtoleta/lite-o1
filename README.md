@@ -1424,17 +1424,21 @@ get seed: number       // current uint32 hash seed (changes on a re-seed)
 get load: number       // size / capacity
 ```
 
-Every lookup op is WORST-CASE O(1) and zero-allocation after construction; `set` is amortized O(1) and allocates nothing except on the rare in-place re-seed (its snapshot arrays). In 1.13.3 both zeros have exceptions: see the known issue below. The key contract: `typeof 'number'` AND `Number.isSafeInteger` (`|k| <= 2^53`); the value contract is IDENTICAL to RingDeque's (`typeof 'number'` and not `NaN`; `+/-Infinity` accepted), with the typeof guard FIRST so a Symbol / BigInt never reaches arithmetic. `-0` aliases key `0`.
+Every lookup op is WORST-CASE O(1) and `set` is amortized O(1). In TurboFan code (V8's top compiler), on Node and on pointer-compressed V8, they allocate nothing after construction, except on the rare in-place re-seed (its snapshot arrays), with two limits: `get` of a value outside the small-integer range (a fraction, a large number, `-0`, an infinity) can allocate one number per call, and a large key, or a large or fractional value, that your loop computes or reads from a `Float64Array` can allocate. Published 1.13.3 has more cases: see below. The key contract: `typeof 'number'` AND `Number.isSafeInteger` (`|k| <= 2^53`); the value contract is IDENTICAL to RingDeque's (`typeof 'number'` and not `NaN`; `+/-Infinity` accepted), with the typeof guard FIRST so a Symbol / BigInt never reaches arithmetic. `-0` aliases key `0`.
 
 **SparseSet vs CuckooMap** -- the space contrast. Both key on integers, but **SparseSet** is an O(universe)-space DENSE integer SET (membership only over `[0, universe)`) and **CuckooMap** is an O(capacity)-space exact MAP (key -> number) over SPARSE / large integer keys (`|k| <= 2^53`). Pick SparseSet when the keys are dense + bounded and you need only membership; pick CuckooMap when the keys are sparse / large and you need a value per key.
 
-**Known issue (1.13.3).** `CuckooMap` is not zero-GC for every key and value, neither on Node nor on pointer-compressed V8, the build type Chrome and Electron use. Results are correct. A large key here is one outside [-2^31, 2^31) on 64-bit Node, or outside [-2^30, 2^30) on pointer-compressed V8. These cases allocate:
+**Known issue in published 1.13.3, fixed for the next release.** The published 1.13.3 makes heap numbers for large negative keys and for evictions that move large keys or fractional values, and, on pointer-compressed V8 (the build type Chrome and Electron use), in `delete` + `set` loops even with small keys. Results are correct. The fix is in the repository and not released yet. Figures and causes: [`LEDGER.md`](https://github.com/PeshoVurtoleta/lite-o1/blob/main/LEDGER.md), entry B1.
 
-- On both: `get`, `has`, `set` and `delete` of a large negative key, on every call.
-- On both: a `set` that has to move other entries (an eviction), when a moved key is large or a moved value is fractional.
-- On pointer-compressed V8 only: a loop of `delete` + `set`, with small keys too, about 12 bytes per iteration (the size of one number).
+**What can still allocate with the fix.** A large number here is one outside the small-integer range: outside [-2^31, 2^31) on 64-bit Node, outside [-2^30, 2^30) on pointer-compressed V8. These apply to both:
 
-With small whole-number keys and values, `get`, `has` and `delete` + `set` read 0 on Node. All of this was measured with default flags on 2026-12-23 on Node v26.8.2 and on a pointer-compressed d8 15.7.37 (V8's shell), at least 3 runs per case, not inside a browser, with keys stored in an ordinary array. Keys read from a `Float64Array` or computed in the loop give other counts, some lower and some higher. The problem is known, and a fix is planned for the next release. Figures and causes: [`LEDGER.md`](https://github.com/PeshoVurtoleta/lite-o1/blob/main/LEDGER.md), entry B1.
+- `get` of a value outside that range, or of a fraction, `-0` or an infinity: one number per call in the loops measured. The cause is not known (LEDGER B3).
+- A large key, or a large or fractional value, that the calling loop computes or reads from a `Float64Array`. Small integers are not affected. An ordinary array of large or fractional numbers can act like a `Float64Array`, because V8 may store it as raw doubles; an array that also holds an object does not.
+- `forEach` with a callback V8 does not inline: a key or value outside the range that is passed to it.
+- Warm-up code (V8's Maglev compiler): large negative keys, and evictions that move large keys or fractional values.
+- The re-seed's snapshot arrays, by design.
+
+This was not run inside Chrome or Electron, and speed was not compared.
 
 **Reach for CuckooMap when** you need an exact integer-key -> number map with a hard `<= 8`-read lookup and zero GC -- entity / handle ids, truncated hashes, sparse node ids over a domain too large or too sparse for a dense SparseSet array. **Avoid it when** keys are dense + bounded (SparseSet / RandomSet / FreqO1), keys are strings / objects (map them to integer handles, or use a native `Map`), you can tolerate false positives for a memory win (`@zakkster/lite-filter`), or you cannot tolerate the occasional re-seed spike on a hard-real-time WRITE path (the lookup path has no spike). See [`GUIDE.md`](./GUIDE.md) for the full reach-for / avoid / measure-it.
 
@@ -1857,7 +1861,7 @@ The id / delay / ticks guards are the same branchless typeof-first checks, with 
 
 The value guard is the same branchless typeof-first check as RingDeque (`typeof v !== 'number' || v !== v`), with the `_bad` throw builder (using `String(v)`) on the cold path -- so a Symbol / BigInt value fails closed rather than crashing raw, and a bad push (even into a FULL log) is a byte-identical no-op (the throw precedes the overwrite). A full push is a SINGLE overwrite (never a run), so push is WORST-CASE O(1) -- there is no amortized spike and no max-single-op line. The torture and perf gates prove RingLog at **0 B/op** across fill-churn / steady-overwrite-churn / get-scan / forEach-drain scenarios, with a 0-delta on the `Float64Array` backing (fixed capacity -- no resize) and the leak tracker back at `size() = 0`. `forEach` is the alloc-free O(size) scan; `[Symbol.iterator]` is the one op that allocates, by generator protocol.
 
-**CuckooMap** allocates its stamp column (`Uint16Array`) + two `Float64Array` columns (key + value) once, at construction. In 1.13.3 the `get` / `has`, `set` and `delete` rows have exceptions, on Node and on pointer-compressed V8: see the known issue under [CuckooMap](#cuckoomap):
+**CuckooMap** allocates its stamp column (`Uint16Array`) + two `Float64Array` columns (key + value) once, at construction. The rows below are for TurboFan code, with the limits listed under [CuckooMap](#cuckoomap): among them, `get` of a value outside the small-integer range can allocate one number per call, and large numbers your loop computes or reads from a `Float64Array` can allocate. Published 1.13.3 has more cases (the known issue there):
 
 | Operation                        | Steady-state allocations |
 | -------------------------------- | ------------------------ |
@@ -1870,7 +1874,7 @@ The value guard is the same branchless typeof-first check as RingDeque (`typeof 
 | `[Symbol.iterator]()`            | a `[key, value]` tuple + `{value,done}` per step (protocol) |
 | `new CuckooMap(...)`             | once, at construction (stamp column + both columns) |
 
-Both the key and value guards are branchless typeof-first checks (`typeof k !== 'number' || !Number.isSafeInteger(k)` and `typeof v !== 'number' || v !== v`), with the `_badKey` / `_badVal` / `_full` / `_fail` throw builders (using `String(x)`) on the cold path -- so a Symbol / BigInt / object never reaches the hash arithmetic or coerces, and a rejected mutation is a byte-identical no-op. The hash is a murmur-style int32 finalizer over the 53-bit key with two per-instance seeds, kept strictly in int32 (every hash value crossing a call boundary is forced to int32 via `| 0`, so on 64-bit Node a hash of 2^31 or more never boxes a `HeapNumber` -- the perf gate catches that regression; on pointer-compressed V8 it can, and on both engines a large negative key does, see the known issue under [CuckooMap](#cuckoomap)). The bucketized cuckoo probes + eviction chain are typed-slot arithmetic; the only `set`-path allocation by design is the RARE in-place re-seed's snapshot (astronomically rare at the 0.90 load ceiling, so the amortized-O(1) `set` and the torture gate's 0 B/op both hold). In 1.13.3 an eviction that moves a large key or a fractional value allocates too (the known issue). The torture and perf gates prove CuckooMap at **0 B/op** across get-hit / has-hit / set-churn (delete + re-insert) / update-in-place / forEach-drain scenarios on Node, with small whole-number keys and values, with a 0-delta on all backing buffers (fixed capacity -- no resize at moderate load) and the leak tracker back at `size() = 0`. `forEach` is the alloc-free O(capacity) scan; `[Symbol.iterator]` is the one op that allocates, by generator protocol.
+Both the key and value guards are branchless typeof-first checks (`typeof k !== 'number' || !Number.isSafeInteger(k)` and `typeof v !== 'number' || v !== v`), with the `_badKey` / `_badVal` / `_full` / `_fail` throw builders (using `String(x)`) on the cold path -- so a Symbol / BigInt / object never reaches the hash arithmetic or coerces, and a rejected mutation is a byte-identical no-op. The hash is a murmur-style int32 finalizer over the 53-bit key with two per-instance seeds, in int32 math. It is written out in `_h1`, `_h2` and the eviction loop, so only a masked bucket index is returned and no int32 hash crosses a call; a must-fail arm of `npm run torture:d8` puts the 1.13.3 hash back. The bucketized cuckoo probes + eviction chain are typed-slot arithmetic; the only `set`-path allocation by design is the RARE in-place re-seed's snapshot (astronomically rare at the 0.90 load ceiling, so the amortized-O(1) `set` and the torture gate's 0 B/op both hold). Large negative keys, and evictions that move such keys and fractional values, are gated by `test/CuckooMapAlloc.test.js` on Node and by `torture:d8`. The torture and perf gates prove CuckooMap at **0 B/op** across get-hit / has-hit / set-churn (delete + re-insert) / update-in-place / forEach-drain scenarios on Node, with small whole-number keys and values, with a 0-delta on all backing buffers (fixed capacity -- no resize at moderate load) and the leak tracker back at `size() = 0`. `forEach` is the alloc-free O(capacity) scan; `[Symbol.iterator]` is the one op that allocates, by generator protocol.
 
 **SparseTable** allocates its two immutable `Float64Array` columns (a source copy + the flat `n*(K+1)` table) once, at construction:
 
@@ -2023,7 +2027,7 @@ npm test           # node:test cases (contract + boundary + differential fuzz)
 npm run test:types # tsc --noEmit against O1.d.ts
 npm run torture    # @zakkster/lite-leak + lite-gc-profiler: 0 B/op + leak-free + scavenge lane
 npm run torture:controls # control arms: each gate is proven able to fail (pause must still pass)
-npm run torture:d8 # d8 inlined-window scavenge lane (SKIP, exit 0, without a pointer-compressed d8)
+npm run torture:d8 # d8 scavenge lane, inlined + natural runs (SKIP, exit 0, without a pointer-compressed d8)
 npm run witness    # the O(1) throughput-invariance harness + foils + flatness gate
 npm run test:perf  # @zakkster/lite-perf-gate: hard zero-alloc scavenge-scaling gate
 npm run verify     # the publish gate, in order: test, test:types, torture, torture:controls,
@@ -2076,8 +2080,11 @@ values) is gated since A7-WFP and read 0 and 0 in 3 of 3 runs (15-16 before the 
 calls in 3 of 3 runs (30-31 before A7-WFP), the caller's own value boxed at the real `push` call, by design and not a library
 item; the scav child runs with
 `--no-concurrent-recompilation`). `maxMajor: 0` is gated; `maxPauseMs` is measured and REPORTED, not gated.
-`torture:d8` repeats the scavenge idea on a pointer-compressed d8 for six inlined windows (CuckooMap at a Smi
-and a non-Smi seed, RandomSet, AliasTable, Reservoir, BitSet: `<= 2` per 1e6 calls; on 1.13.3 the CuckooMap Smi-seed window reads 6 and fails in 31 of 40 runs, see the known issue under [CuckooMap](#cuckoomap)); the `--no-turbo-inlining` window
+`torture:d8` repeats the scavenge idea on a pointer-compressed d8 for five inlined windows (CuckooMap at a
+non-Smi seed, RandomSet, AliasTable, Reservoir, BitSet: `<= 2` per 1e6 calls) and four natural tier-up runs of
+`test/d8/cuckoo-nat.mjs` (default flags and inlining off, each with a Smi and a non-Smi seed: windows delset, rest
+and neg `<= 2` per 1e6 iterations, evict `<= 2` per 4e6; controls that must read `>= 2` are `box` and, with inlining
+off, `call`); in the five inlined windows the `--no-turbo-inlining`
 counts are REPORTED, except the BitSet one, which is gated as a blindness floor (`>= 2`). The BitSet relations, counts and reverse cursor have their own 0 B/op torture lanes on data words >= 2^31 and the pointer-compressed d8 window (inlined: 0 scavenges per 1e6 ops, gate `<= 2`; the no-inlining control reads 2561, floor `>= 2`). Tier DETERMINISTIC (gated); counts from node v26.8.2, 2026-12-07. `LITE_O1_D8` overrides the d8 path (default `~/.jsvu/engines/v8/d8`); with no
 pointer-compressed d8 there it prints `D8 SKIP <reason>` and exits 0.
 

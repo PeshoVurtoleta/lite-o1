@@ -13,9 +13,11 @@ and `decisions/`; they are not copied here.
 - `.handoff/` is gitignored: those evidence paths exist only in the maintainer's checkout.
 - `O1.js` builds are named by the first 8 hex digits of their sha256. 047d36ab is published 1.13.3. d6457164 is a
   build of the unreleased sampler change (SAMPLER-1140); it was never committed or published. 4555bcfb is the build of that
-  change with B2 fixed. 8c4ee075, also never committed, is the same code with one comment paragraph less.
+  change with B2 fixed. 8c4ee075, also never committed, is the same code with one comment paragraph less. 86cbccd3 is the
+  build with the B1 fix (in the repository, not released); 39837121 is the same code with other comments.
 - All counts here are garbage-collection counts, not timings. Hosts: node v26.8.2 and d8 (V8's shell) 15.7.37 with
-  pointer compression, darwin-arm64, 2026-12-23.
+  pointer compression, darwin-arm64, 2026-12-23. The B1 fix was measured on 2026-12-25, also on node v22.23.5 and
+  v24.22.3.
 
 ## How to add an entry
 
@@ -33,10 +35,11 @@ and `decisions/`; they are not copied here.
 5. A zero-GC probe needs a control that reads above zero before any of its numbers count. (D2)
 6. A zero-GC test needs large positive, large negative and fractional numbers, passed in and read back. With
    small whole numbers only, it cannot see a key or a value that becomes a heap number. (B1, B3)
+7. A lane for a rare branch counts how often it reached that branch and pins the count exactly. (C2)
 
 ## B. Defects
 
-### B1. CuckooMap allocates, on pointer-compressed V8 and on Node (OPEN)
+### B1. CuckooMap allocates, on pointer-compressed V8 and on Node (FIXED in the repository, not released)
 
 - **What happened:** with default flags, published 1.13.3 makes heap numbers in three cases (a fourth, `get` of a
   fractional value, is B3). Results are correct. A "large" number here is a whole number outside the engine's
@@ -63,7 +66,7 @@ and `decisions/`; they are not copied here.
   3. Negating the key. The hash copies the key into a variable and negates it there when it is negative. That variable
      also starts as an untyped argument, so the negated value becomes a heap number when it is large.
 
-  Causes 2 and 3 were shown by changing only that code in research builds (none of them has landed): see Evidence.
+  Causes 2 and 3 were shown by changing only that code in research builds: see Evidence.
 - **Evidence, all three causes** (2026-12-23, minor GCs per 1e6 operations, 1 MB semi-space, default flags, keys and
   values from an ordinary array). One heap number per operation reads 11 to 12 on d8 and 15 to 16 on Node. Lowest and
   highest window on 047d36ab; d8: 3 seeds, 10 runs each; Node: 1 seed, 5 runs; two windows per run
@@ -104,13 +107,50 @@ and `decisions/`; they are not copied here.
   1.02e6 calls, in TurboFan and in Maglev code; a one-number-per-call control reads 16. Below Maglev 047d36ab
   allocates on Node with small keys too, as RandomSet does in B2 (exp7, 3 runs each: `delete` + `set` 163, `get` 102,
   `has` 71).
-- **Not measured:** speed, Chrome or Electron themselves, versions before 1.13.3.
-- **Law:** 1 and 6. The d8 lane compiled its loop by force, and that state hid the allocation in 9 of 40 runs. No
-  allocation gate uses a large negative key, or moves a large key or a fractional value.
-- **Gate:** `test/d8/o1-pc.mjs` window cuckoo-smi catches cause 1 only in some runs. Nothing catches causes 2 and 3.
-  The fix must add windows with no forced compile that fail on 047d36ab for each of the three.
-- **Reopen only with:** once fixed, a run on Node or on pointer-compressed V8 where one of those new windows is above
-  its limit.
+- **Fix** (86cbccd3, in the repository after 1.13.3, not released; users of 1.13.3 still have the defect): `_cuHash`
+  is gone. The hash is written out in `_h1`, in `_h2` and in the loop of `_evict`, so only a masked bucket index is
+  returned (cause 1). Unary `+` on the moved key and value in `_evict` (cause 2) and on the copied key in `_h1` and
+  `_h2` (cause 3) keeps them plain doubles. Results, public API, slot layout and seeds are identical: 1,980,000
+  hashes, 900,000 operations, 17,416 evictions and 632 re-seeds give the same digest as before
+  (`.handoff/cuckoo-fix/runs/h5b.out`). `_evict` is now 484 bytes of bytecode (was 245), `_h1` and `_h2` 216 (were
+  22). Details: ADR 0017, addendum 2026-12-25.
+- **Evidence of the fix, d8:** 15.7.37 with pointer compression, no forced compile, 40 runs per cell, two seeds,
+  1 MB semi-space, 2026-12-25 (`.handoff/cuckoo-fix/runs/h4.out`). Scavenges per 1e6 iterations; evict per 4e6.
+  Before is 4555bcfb, which has the same `CuckooMap` code as 1.13.3; new is 39837121. New reads 0 in all four windows
+  in 160 of 160 runs. Before is over the limit in 160 of 160 runs. A control with one number per iteration reads 11 to
+  12. Before:
+
+  | flags, seed | delset | rest | neg | evict |
+  |---|---|---|---|---|
+  | default, small integer | 11-12 | 0-12 | 46 | 140-198 |
+  | default, other | 34-35 | 34-35 | 57-58 | 314-315 |
+  | inlining off, small integer | 52 | 69 | 159-160 | 538 |
+  | inlining off, other | 120 | 160 | 320-321 | 730-731 |
+
+- **Evidence of the fix, Node:** `test/CuckooMapAlloc.test.js`, two windows of 1e6, minor GCs. New reads 0 and 0 for
+  large negative keys and for evictions with fractional values: 10 of 10 runs on v26.8.2 and one run each on v22.23.5
+  and v24.22.3 (`runs/h5b.out`). Before reads 53 to 55 and 47 to 48, one run on each of the three
+  (`.handoff/cuckoo-fix/helper/run1.log`). The box control reads 15 to 16.
+- **Can still allocate:** `get` of a value outside the small-integer range (B3); a large key, or a large or fractional
+  value, that the loop computes or reads from a `Float64Array`; `forEach` with a callback V8 does not inline; Maglev
+  code for large negative keys and for evictions that move large keys or fractional values (B4); the re-seed's
+  snapshot arrays, by design. Evidence, minor GCs per 1e6: `.handoff/review/CUCKOO-PCBOX/s2.out` (39837121, default
+  flags, 2 runs per cell; d8, then Node): large keys and values computed or from a `Float64Array` read 0 with one call
+  site, 10 to 12 and 13 to 15 with eight; `get` of such values 11 to 12 and 15 to 16; `forEach` 0 with one callback, 7
+  and 10 with six. Maglev: `.handoff/pcbox/raw/r13.log` (research build 02565033, same `CuckooMap` code, 5 runs):
+  `get` of keys below -2^32 reads 11 to 12 and 15 to 16, evictions of keys above 2^32 read 7 to 8 and 10 to 11.
+- **Not measured:** speed (not compared), Chrome or Electron themselves, versions before 1.13.3.
+- **Law:** 1 and 6. The old d8 lane compiled its loop by force, and that state hid the allocation in 9 of 40 runs. An
+  allocation gate also needs natural tier-up, with default flags and with inlining off.
+- **Gate:** `npm run torture:d8` runs `test/d8/cuckoo-nat.mjs` four times ({default flags, inlining off} x {small
+  integer seed, other seed}): windows delset, rest, neg and evict, each `<= 2`, with a `box` control and, with inlining
+  off, a `call` control, each `>= 2`. Must-fail arms in `torture:controls`: `d8-oldevict` (the 1.13.3 `_evict`; fails
+  `evict` with default flags) and `d8-oldhash` (the 1.13.3 hash; fails all four windows with inlining off). Without a
+  pointer-compressed d8 the lane prints `D8 SKIP`. `test/CuckooMapAlloc.test.js` (`npm test`) covers causes 2 and 3 on
+  Node and cannot see cause 1. No gate sees keys or values computed in the loop or read from a `Float64Array`, `get` of
+  a fractional value, Maglev code, or `forEach` with a callback that is not inlined. An allocation on fewer than about
+  one in six operations can also pass.
+- **Reopen only with:** a run on Node or on pointer-compressed V8 where one of these windows is above its limit.
 
 ### B2. Math.imul on a uint32 state word allocates in Maglev code (found and FIXED before commit)
 
@@ -199,7 +239,8 @@ and `decisions/`; they are not copied here.
 - **What happened:** V8 runs a hot loop in Maglev (mid-tier) code until TurboFan replaces it. With TurboFan off
   (`--no-turbofan`) `TimerWheel`, `HierarchicalTimerWheel`, `CoarseTimerWheel`, `BucketQueue`, `BitSet`, `RankSelect`,
   `EliasFano`, `WindowFold` and `WindowFoldUint32` allocate, besides `RandomSet` and `AliasTable` (B2, fixed) and
-  `CuckooMap` (B1). With default flags the same loops read 0 (1 in single windows), with the exceptions below. So for
+  `CuckooMap` (B1; with the B1 fix too, for large negative keys and for evictions that move large keys or fractional
+  values). With default flags the same loops read 0 (1 in single windows), with the exceptions below. So for
   a loop that runs long it is a warm-up cost; how long real programs stay in Maglev code was not measured. The six
   other classes of B3 (`RingDeque`, `MonoDeque`, `MinStack`, `RingLog`, `SparseTable`, `Reservoir`) allocate in Maglev
   code on Node too when they hand back fractional values. Two of those loops read 0 with default flags: `SparseTable`
@@ -270,12 +311,29 @@ and `decisions/`; they are not copied here.
 - **Gate:** the start-word lane of `test/SamplerGates.test.js` (lands with SAMPLER-1140) catches all three mutants.
 - **Reopen only with:** a statistic that tells a mixed from an unmixed seed without reading the start words.
 
+### C2. An eviction lane can pass without evicting
+
+- **What happened:** the first version of the `evict` lane in `test/CuckooMapAlloc.test.js` (written for the B1 fix,
+  never committed) did not count evictions. Its review ran it on a build without the two unary `+` in `_evict`, which
+  allocates there. As written the lane read 20 and 20 minor GCs and failed. With the map capacity changed from 1700 to
+  3400 it read 0 and 0 and passed on the same build.
+- **Root cause:** in the roomier map almost no `set` has to move an entry: 14 `_evict` calls in 8192 steps instead of
+  2003. The lane checked its answers and its limit, not that it reached the case it is there for.
+- **Evidence:** `.handoff/review/CUCKOO-PCBOX/` s2.out (20 / 20 and 0 / 0, one run each) and s1.out (14 and 2003),
+  `.handoff/cuckoo-fix/runs/fixround/c.log` (the pin rejects the 3400 map), darwin-arm64, Node v26.8.2, 2026-12-25.
+- **Law:** 7. A lane for a rare branch counts how often it reached that branch, and pins the count exactly. "More than 0"
+  would have passed here.
+- **Gate:** the lane now requires exactly 2003 `_evict` calls in 8192 steps, and fractional values. The d8 child
+  `test/d8/cuckoo-nat.mjs` has the same kind of pin (2016 and 1998, one per seed).
+- **Reopen only with:** not applicable; this is a rule for gates.
+
 ## D. Measurement traps
 
 ### D1. The d8 cuckoo-smi window read 0 or 6, and was called a flake
 
 - **What happened:** on one unchanged build the window read exactly 0 or exactly 6 scavenges, never a value between. It
-  was filed as "tier-up or GC timing". It was B1.
+  was filed as "tier-up or GC timing". It was B1. The window was removed on 2026-12-25;
+  `test/d8/cuckoo-nat.mjs` replaces it.
 - **Root cause:** two compile states. The 6 runs reached the window without a standalone TurboFan compile of `delete`;
   the 0 runs had one. This separates 80 of 80 runs. No compile or deopt line falls inside any cuckoo-smi window.
 - **Evidence:** `.handoff/sampler-1140/flake/` exp1 (047d36ab 9 runs at 0 and 31 at 6; d6457164 13 and 27) and exp2: a

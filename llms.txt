@@ -937,27 +937,29 @@ when you want to keep only the last N and never block.
   live epoch, NEVER by a 0 key / value ("null is not zero"). Deletion writes the dead stamp
   0 -- cuckoo needs no tombstones.
 - Hash: an inline murmur-style int32 finalizer over the 53-bit key (low 32 bits + high 21
-  bits + sign) with two decorrelated per-instance seeds, all int32 math (no coercion). The key
-  and the hash can still become heap numbers in 1.13.3; see the known issue.
-- KNOWN ISSUE (1.13.3): CuckooMap is not zero-GC for every key and value, neither on Node nor on
-  pointer-compressed V8, the build type Chrome and Electron use. Results are correct. A large key
-  here is one outside [-2^31, 2^31) on 64-bit Node, or outside [-2^30, 2^30) on
-  pointer-compressed V8. These cases allocate:
-  - both engines: get, has, set and delete of a large negative key, on every call;
-  - both engines: a set that moves other entries (an eviction), when a moved key is large or a
-    moved value is fractional;
-  - pointer-compressed V8 only: a loop of delete + set, with small keys too, about 12 bytes per
-    iteration (the size of one number).
-  With small whole-number keys and values, get, has and delete + set read 0 on Node. Measured
-  2026-12-23 with default flags on Node v26.8.2 and a pointer-compressed d8 15.7.37, at least 3
-  runs per case, not inside a browser, with keys stored in an ordinary array. Keys read from a
-  Float64Array or computed in the loop give other counts, some lower and some higher. A fix is
-  planned for the next release. Figures and causes: LEDGER.md (repository only) entry B1.
+  bits + sign) with two decorrelated per-instance seeds, all int32 math (no coercion). It is
+  written out in _h1, _h2 and the eviction loop, so no int32 hash is returned from a call.
+- KNOWN ISSUE in published 1.13.3, fixed for the next release: heap numbers for large negative keys
+  and for evictions that move large keys or fractional values, and, on pointer-compressed V8 (the
+  build type Chrome and Electron use), in delete + set loops even with small keys. Results are
+  correct. The fix is in the repository and not released yet. Figures and causes: LEDGER.md
+  (repository only) entry B1.
+- What can still allocate with the fix, on both engines. A large number is one outside
+  [-2^31, 2^31) on 64-bit Node, or outside [-2^30, 2^30) on pointer-compressed V8.
+  - get of a large number, a fraction, -0 or an infinity: one number per call in the loops
+    measured (cause unknown, LEDGER.md B3);
+  - a large key, or a large or fractional value, that the calling loop computes or reads from a
+    Float64Array;
+  - forEach with a callback V8 does not inline;
+  - warm-up (Maglev) code: large negative keys, and evictions that move large keys or fractional
+    values;
+  - the re-seed's snapshot arrays, by design.
+  Not run inside Chrome or Electron. Speed was not compared.
 
 Hot surface:
 
 - set(k, v) -> this        Insert / update. AMORTIZED O(1), zero-alloc on the common path
-                        (1.13.3 has exceptions: see KNOWN ISSUE above).
+                        (Limits, and the 1.13.3 defect: see above.)
                         Guards typeof of BOTH k and v FIRST (a Symbol / BigInt / object never
                         coerces); a bad key / value throws [lite-o1] a byte-identical no-op. An
                         UPDATE of a present key overwrites the value (no eviction, size
@@ -1627,6 +1629,9 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
                         Includes a BitSet window (relations, counts, reverse cursor): inlined 0 scavenges
                         per 1e6 ops (gate <= 2); the no-inlining control reads 2561 (floor >= 2).
                         DETERMINISTIC; node v26.8.2, 2026-12-07.
+                        CuckooMap also has four natural tier-up runs (test/d8/cuckoo-nat.mjs; default
+                        flags and inlining off, Smi and non-Smi seed): delset, rest, neg <= 2 per
+                        1e6 iterations, evict <= 2 per 4e6.
 - npm run witness    -- O(1) throughput-invariance harness + foils + flatness gate.
 - npm run test:perf  -- lite-perf-gate hard zero-alloc scavenge-scaling gate.
 - npm run verify     -- the publish gate: test, test:types, torture, torture:controls,
