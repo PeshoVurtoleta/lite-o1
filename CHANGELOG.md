@@ -42,11 +42,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Known issues
 
-- `CuckooMap` on pointer-compressed V8 (the build type Chrome and Electron use): a loop of `delete` + `set` can
-  allocate about 12 bytes per iteration (the size of one number). Present in 1.13.3; earlier versions were not
-  measured. Results are correct. `get` and `has` measured 0 in the same test, but with inlining turned off `get`
-  allocates too. Node is not affected. Measured on a pointer-compressed d8 15.7.37, 25 of 25 runs,
-  2026-12-23, not inside a browser. To be fixed in the next release. See `LEDGER.md` B1 (repository only).
+- `CuckooMap` is not zero-GC for every key and value. Results are correct. Present in 1.13.3; earlier versions were
+  not measured. A large key here is one outside [-2^31, 2^31) on 64-bit Node, or outside [-2^30, 2^30) on
+  pointer-compressed V8 (the build type Chrome and Electron use). These cases allocate:
+  - on both: `get`, `has`, `set` and `delete` of a large negative key, on every call;
+  - on both: a `set` that moves other entries (an eviction), when a moved key is large or a moved value is
+    fractional;
+  - on pointer-compressed V8 only: a loop of `delete` + `set`, with small keys too, about 12 bytes per iteration
+    (the size of one number).
+
+  An earlier text of this entry, in the repository but in no release, said that Node is not affected. That was wrong.
+  Measured on 2026-12-23 with default flags on Node v26.8.2 and a pointer-compressed d8 15.7.37, at least 3 runs per
+  case, not inside a browser, with keys stored in an ordinary array. A fix is planned for the next release. See
+  `LEDGER.md` B1 (repository only).
 
 ## [1.13.3] - 2026-12-10
 

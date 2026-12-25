@@ -26,34 +26,91 @@ and `decisions/`; they are not copied here.
 
 ## 0. The laws
 
-1. Zero-GC is a claim about one engine and one code tier. Name both, and test each tier separately. (B1, B2)
+1. Zero-GC is a claim about one engine and one code tier. Name both, and test each tier separately. (B1, B2, B4)
 2. Keep a generator state word that is passed to `Math.imul` as int32 (`| 0`). (B2)
 3. Two seeds giving different output does not prove the seed is mixed. Pin the stored start words. (C1)
 4. A count that flips between two exact values is two compile states, not noise. (D1)
 5. A zero-GC probe needs a control that reads above zero before any of its numbers count. (D2)
+6. A zero-GC test needs large positive, large negative and fractional numbers, passed in and read back. With
+   small whole numbers only, it cannot see a key or a value that becomes a heap number. (B1, B3)
 
 ## B. Defects
 
-### B1. CuckooMap delete + set allocates on pointer-compressed V8 (OPEN)
+### B1. CuckooMap allocates, on pointer-compressed V8 and on Node (OPEN)
 
-- **What happened:** a loop of `delete` + `set` allocates about 12 bytes per iteration (the size of one number) on
-  a pointer-compressed d8, the V8 build type Chrome and Electron use. `get` and `has` measured 0 in the same test, but
-  with inlining turned off `get` allocates too. Node is not affected. Results are correct.
-- **Root cause:** `_cuHash` returns an int32. With pointer compression a small integer has 31 bits, so a value outside
-  [-2^30, 2^30) returned from a call that V8 did not inline becomes a heap number. Which call site stays a real call
-  was not seen: turning on the inlining trace changes the outcome.
-- **Evidence:** `.handoff/sampler-1140/flake/` exp2 and exp3. With no forced compile, 12 and 11 scavenges per 1e6
-  iterations (1 MB semi-space) in 25 of 25 runs on 047d36ab and on d6457164. With default flags, builds whose hash
-  return is always a small integer read 0; with `--no-turbo-inlining` two of the three read 52 again, the same as
-  047d36ab. A loop that also calls `get` and `has` reads 6 and 6 (25 of 25 runs); why it costs half was not shown. Node
-  (exp8, 3 runs each, small and very large keys): `delete` + `set` and `get` read 0 and `has` 0 or 1 minor GCs per
-  1.02e6 calls, in TurboFan and in Maglev code; a one-number-per-call control reads 16. Below Maglev 047d36ab does
-  allocate on Node, as RandomSet does in B2 (exp7, small keys, 3 runs each: `delete` + `set` 163, `get` 102, `has` 71).
-  Not measured inside Chrome or Electron themselves, nor on versions before 1.13.3.
-- **Law:** 1. The d8 lane compiled its loop by force, and that state hid the allocation in 9 of 40 runs.
-- **Gate:** `test/d8/o1-pc.mjs` window cuckoo-smi catches it only in some runs. The fix must add a window with no
-  forced compile that fails on 047d36ab.
-- **Reopen only with:** once fixed, a pointer-compressed run where that new window is above its limit.
+- **What happened:** with default flags, published 1.13.3 makes heap numbers in three cases (a fourth, `get` of a
+  fractional value, is B3). Results are correct. A "large" number here is a whole number outside the engine's
+  small-integer range: outside [-2^31, 2^31) on 64-bit Node, outside [-2^30, 2^30) with pointer compression, the V8
+  build type Chrome and Electron use.
+  1. Pointer-compressed V8 only: a loop of `delete` + `set` allocates about 12 bytes per iteration (the size of one
+     number), with small keys too. `get` and `has` of keys that are not large and negative read 0, but with inlining
+     turned off both allocate too.
+  2. Both engines: an eviction that moves a large key or a fractional value.
+  3. Both engines: `get`, `has`, `set` and `delete` of a large negative key, on every call. `get` and `has` make one
+     number, `set` makes two. `delete` was measured only together with `set`: 46 on Node, against 30 to 31 for `set`
+     alone.
+- **Correction (2026-12-25):** until now this entry said "Node is not affected" and gave case 1 as the only cause.
+  Both were wrong. The Node runs behind it (exp8 below) used small and very large positive keys in a map with a
+  quarter of its slots in use, whole-number values and no negative keys. They could not show case 3 and did not show
+  case 2.
+- **Root cause:** three.
+  1. The hash return. `_cuHash` returns an int32. With pointer compression a small integer has 31 bits, so a value
+     outside [-2^30, 2^30) returned from a call that V8 did not inline becomes a heap number. Which call site stays a
+     real call was not seen: turning on the inlining trace changes the outcome.
+  2. The moved key and value in `_evict`. Both live in variables that start as the caller's untyped arguments and are
+     then loaded again from a Float64 column. V8 keeps such a variable as a tagged value, so a moved number that is
+     large or fractional becomes a heap number.
+  3. Negating the key. The hash copies the key into a variable and negates it there when it is negative. That variable
+     also starts as an untyped argument, so the negated value becomes a heap number when it is large.
+
+  Causes 2 and 3 were shown by changing only that code in research builds (none of them has landed): see Evidence.
+- **Evidence, all three causes** (2026-12-23, minor GCs per 1e6 operations, 1 MB semi-space, default flags, keys and
+  values from an ordinary array). One heap number per operation reads 11 to 12 on d8 and 15 to 16 on Node. Lowest and
+  highest window on 047d36ab; d8: 3 seeds, 10 runs each; Node: 1 seed, 5 runs; two windows per run
+  (`.handoff/pcbox/raw/r13.log`):
+
+  | operation | d8, small keys | d8, > 2^32 | d8, < -2^32 | Node, small keys | Node, > 2^32 | Node, < -2^32 |
+  |---|---|---|---|---|---|---|
+  | `get`; `has` | 0 | 0 | 11-12 | 0 | 0 | 15-16 |
+  | `set`, new key or update | 0 | 0 | 22-23 | 0 | 0 | 30-31 |
+  | `delete` + `set` | 11-12 | 0-12 | 45-46 | 0 | 0 | 46 |
+  | `delete` + `set` with evictions | 0-15 | 7-23 | 62-63 | 0 | 10 | 65 |
+  | the same, fractional values | 8-23 | 15-30 | 55-72 | 10 | 20-21 | 76 |
+
+  - Closer to the limits, Node: evictions read 0 with keys from 2^30 to 2^31 and 10 to 11 from 2^31 to 2^32 (5 runs,
+    `.handoff/pcbox/review-r1/r1.log`). `get` and `has` read 0 with keys from -2^31 to -2^30 and 15 to 16 from -2^32
+    to -2^31 (3 runs, `.handoff/pcbox/review-r2/r1.log`). On d8 keys from -2^31 to -2^30 already read 11 to 12 there.
+    The exact edge values, and moved values that are large whole numbers, were not measured on 1.13.3.
+  - Cause 2: two research builds that differ only in a unary `+` on the moved key and value (Node, 5 runs,
+    `review-r1/r1.log`). Without it evictions read 10 to 11 with keys above 2^32, and 20 to 21 with such keys and
+    fractional values; with it both read 0. (Keys below -2^32 still read 53 to 54 with it: that is cause 3.)
+  - Cause 3: two research builds that differ only in a unary `+` on the copied key, in both hash functions (5 runs,
+    `review-r1/r3.log`, keys below -2^32). Without it `get` reads 11 to 12 on d8 and 15 to 16 on Node; with it 0 on
+    both.
+  - Maglev code, Node (`--no-turbofan`, 5 runs, r13.log): the same cases allocate. Evictions read 20 to 21 with keys
+    above 2^32 and 87 below -2^32.
+  - Keys read from a Float64Array or computed in the loop give other counts. On Node, with keys below -2^32, single
+    `get`, `has` and updating `set` calls read 0, but `delete` + `set` reads 46 from the array and 30 to 61 when
+    computed. With keys above 2^32 from the array and fractional values it reads 15 (3 runs each, `review-r2/r1.log`).
+    A plain function that V8 does not inline also reads 11 to 12 on d8 and 15 to 16 on Node with such keys (3 runs,
+    `review-r2/r2.log`), so a call V8 does not inline can explain part of it. Which call that is in `CuckooMap` was
+    not shown.
+- **Evidence, cause 1:** `.handoff/sampler-1140/flake/` exp2 and exp3. With no forced compile, 12 and 11 scavenges per
+  1e6 iterations (1 MB semi-space) in 25 of 25 runs on 047d36ab and on d6457164. With default flags, builds whose hash
+  return is always a small integer read 0; with `--no-turbo-inlining` and seed 0 two of the three read 52 again, the
+  same as 047d36ab, and with the other seed all three allocate (46, 120 and 120; 047d36ab 120). A loop that also calls
+  `get` and `has` reads 6 and 6 (25 of 25 runs); why it costs half was not shown. Node (exp8, 3 runs each, small and
+  very large positive keys, see the correction): `delete` + `set` and `get` read 0 and `has` 0 or 1 minor GCs per
+  1.02e6 calls, in TurboFan and in Maglev code; a one-number-per-call control reads 16. Below Maglev 047d36ab
+  allocates on Node with small keys too, as RandomSet does in B2 (exp7, 3 runs each: `delete` + `set` 163, `get` 102,
+  `has` 71).
+- **Not measured:** speed, Chrome or Electron themselves, versions before 1.13.3.
+- **Law:** 1 and 6. The d8 lane compiled its loop by force, and that state hid the allocation in 9 of 40 runs. No
+  allocation gate uses a large negative key, or moves a large key or a fractional value.
+- **Gate:** `test/d8/o1-pc.mjs` window cuckoo-smi catches cause 1 only in some runs. Nothing catches causes 2 and 3.
+  The fix must add windows with no forced compile that fail on 047d36ab for each of the three.
+- **Reopen only with:** once fixed, a run on Node or on pointer-compressed V8 where one of those new windows is above
+  its limit.
 
 ### B2. Math.imul on a uint32 state word allocates in Maglev code (found and FIXED before commit)
 
@@ -91,6 +148,115 @@ and `decisions/`; they are not copied here.
 - **Reopen only with:** a Node version where the uint32 form reads 0 under `--no-turbofan`; for the known limit, a user with
   more than 2^31 members.
 
+### B3. Reading a fractional number back can allocate one number per call (OPEN)
+
+- **What happened:** with default flags, on Node and on pointer-compressed V8, a method that returns a stored number
+  can make one heap number per call when that number is fractional. With small whole numbers the `popFront`,
+  `RingLog.newest` and `CuckooMap.get` loops read 0, or 0 to 1 on Node; the others were not run with them. Results are
+  correct. Seen with each method alone in its loop: `RingDeque.popFront` and `peekFront`, `MinStack.pop` and `peek`,
+  `RingLog.newest`, `SparseTable.query`, `CuckooMap.get`, and `Reservoir.get` in one of two loops. Seen only in loops
+  that mix several calls, so not separated: `RingDeque.popBack`, `MinStack.extreme`, `MonoDeque.value`, and `RingLog`
+  `push`, `oldest` and `get`.
+- **Root cause:** not known.
+  - It is not a call that V8 failed to inline, at least for `popFront`: the inlining trace shows it inlined into the
+    loop, and the loop still allocates.
+  - In test functions without any library code, a second return path made the difference: with an early `return
+    undefined` or `return NaN` the function reads 11 to 12 on d8 and 15 to 16 on Node, without it 0. That is not a
+    rule. Another such function, `WindowFold.query`, and `SparseTable.query` on one table have more than one return
+    path and read 0. For `Reservoir.get` the caller decides: `sum += r.get(i)` reads 0, `sum += r.get(i) || 0`
+    allocates. For `popFront` too: a size check before the call (`if (d.size !== 0) sum += d.popFront()`) reads 0 on
+    both engines.
+  - So the source of a method does not tell whether it allocates, and the place inside V8 was not found.
+- **Evidence:** 2026-12-23, minor GCs per 1e6 operations, 1 MB semi-space, default flags, 5 runs per cell, build
+  d6457164 (`.handoff/pcbox/raw/sweep.log`, `r8.log`, `t7.log`). A control that makes one number per operation reads
+  11 to 12 on d8 and 15 to 16 on Node; a loop that only sums array elements reads 0. Outside `RandomSet`, `AliasTable`
+  and `Reservoir`, d6457164 differs from published 1.13.3 in comments only, so these figures hold for 1.13.3 too;
+  `Reservoir.get` itself is unchanged.
+
+  | loop, fractional values unless named | d8 | Node |
+  |---|---|---|
+  | `RingDeque` pushBack + popFront; peekFront | 11-12 | 15-16 |
+  | `RingDeque` pushBack + popFront, small whole numbers | 0 | 0-1 |
+  | `RingDeque` pushBack, nothing read back | 0 | 0 |
+  | `MinStack` push + pop; peek | 11-12 | 15 |
+  | `RingLog` push + newest | 11-12 | 15-16 |
+  | `SparseTable` query, two tables in turn | 11-12 | 15-16 |
+  | `SparseTable` query + at, one table | 0 | 0 |
+  | `CuckooMap` get | 11-12 | 15 |
+  | `Reservoir` get, `sum += r.get(i)` | 0 | 0 |
+  | `Reservoir` get, `sum += r.get(i) \|\| 0` | 11-12 | 15 |
+
+- **Not measured:** large whole numbers, except for `CuckooMap.get` on a research build: 5e9 and up, -0 and Infinity
+  read 11 to 12 on d8 and 15 on Node (3 runs, `review-r2/r1.log`). No fix was tried. Speed was not measured.
+- **Law:** 6.
+- **Gate:** none. The torture lanes of these methods store small whole numbers or drop the result, so they cannot see
+  it.
+- **Reopen only with:** still open. It moves with a method shape that reads 0 in these loops, or with the allocating
+  place shown in V8.
+
+### B4. Most other classes allocate in Maglev code (OPEN)
+
+- **What happened:** V8 runs a hot loop in Maglev (mid-tier) code until TurboFan replaces it. With TurboFan off
+  (`--no-turbofan`) `TimerWheel`, `HierarchicalTimerWheel`, `CoarseTimerWheel`, `BucketQueue`, `BitSet`, `RankSelect`,
+  `EliasFano`, `WindowFold` and `WindowFoldUint32` allocate, besides `RandomSet` and `AliasTable` (B2, fixed) and
+  `CuckooMap` (B1). With default flags the same loops read 0 (1 in single windows), with the exceptions below. So for
+  a loop that runs long it is a warm-up cost; how long real programs stay in Maglev code was not measured. The six
+  other classes of B3 (`RingDeque`, `MonoDeque`, `MinStack`, `RingLog`, `SparseTable`, `Reservoir`) allocate in Maglev
+  code on Node too when they hand back fractional values. Two of those loops read 0 with default flags: `SparseTable`
+  query + at on one table (30 to 31 on Node, 11 to 12 on d8) and `sum += r.get(i)` on `Reservoir` (15 to 16 on Node, 0
+  on d8); 5 runs each, `sweep.log`. They were not run on diag/D.
+- **Root cause:** in part known. Three code shapes, shown by a diagnostic build (diag/D) that changes only them. It is
+  not a fix: it breaks ids of 2^31 and up.
+  1. A list cursor kept as uint32 that ends at 0xFFFFFFFF: `TimerWheel`, `HierarchicalTimerWheel`, `BucketQueue`,
+     shown on both engines, and part of the three wheel "throw" lanes, shown on Node.
+  2. A raw uint32 word of 2^31 or more passed to a helper function: `BitSet`, `RankSelect`, `EliasFano`. Shown on
+     Node. On pointer-compressed d8 the same change hardly helps: `RankSelect.select1` 14 to 11, `EliasFano.nextGEQ`
+     45 to 44.
+  3. The combine function of `WindowFold` and `WindowFoldUint32`, which takes and returns numbers that are not small
+     integers. Shown on Node; on d8 the pushes read 0 before and after.
+- **Evidence:** 2026-12-23, minor GCs per 1e6 operations, 1 MB semi-space, `--no-turbofan`, build d6457164, which has
+  the same code as 1.13.3 in these classes (`.handoff/pcbox/raw/r10.log`). The repository's torture lanes on Node, 3
+  runs each, two windows per run; a window is 1e6 steps, 2e5 in the throw lanes:
+
+  | lane | d6457164 | diag/D |
+  |---|---|---|
+  | TimerWheel; HierarchicalTimerWheel | 15; 15 | 0; 0 |
+  | BitSet firstSet / nextSet, words of 2^31 and up | 30-31 | 0 |
+  | RankSelect select1; gappy vector | 8; 7-8 | 0; 0 |
+  | EliasFano access; nextGEQ | 7-8; 4 | 0; 0 |
+  | WindowFoldMinFracPre; WindowFoldMinFrac | 61; 76-77 | 15-16; 30-31 |
+  | the three wheel "throw" lanes | 24-25 | 15-16 |
+  | WindowFold, first window; second window | 2; 20 | 2; 15 |
+  | CoarseTimerWheel | 0 | 4 |
+
+  Loops the repository has no lane for, 5 runs each:
+
+  | loop | d8, d6457164 | d8, diag/D | Node, d6457164 | Node, diag/D |
+  |---|---|---|---|---|
+  | BucketQueue insert + extractMin, empty buckets between keys | 82-83 | 0 | 110 | 0 |
+  | WindowFoldUint32 push, OR; AND; XOR, words of 2^31 and up | 0; 0; 0 | 0; 0; 0 | 68-69; 69; 38-39 | 0; 0; 0 |
+  | WindowFold push, SUM; MIN, fractional | 0; 0 | 0; 0 | 65; 46 | 0-1; 0 |
+  | CoarseTimerWheel, clock past 2^31 | 52-53 | 50-52 | 64-71 | 68-70 |
+  | RankSelect select0 | 11-12 | 11-12 | 0 | 0 |
+
+- **Not explained:** every reading that stays above 0 in a diag/D column, among them most of `CoarseTimerWheel` past
+  2^31, `RankSelect.select0` on d8, 15 of the 20 in the second WindowFold window, and what is left in the throw and
+  MinFrac lanes. Loops that are not in the tables also stay above 0 on diag/D (5 runs each, `r10.log`), among them
+  `HierarchicalTimerWheel` with the clock past 2^31 and a delay of 300 ticks (Node 46 to 30-31, d8 34-35 to 23),
+  `WindowFold` SUM `query` (Node 21-22 to 13-14, d8 10-11 on both builds) and `EliasFano.access` with 31 low bits
+  (Node 19 to 15-16, d8 21-22 on both builds). In the CoarseTimerWheel lane the diagnostic build is worse than the
+  original. `WindowFoldUint32` `query` reads 85 (AND) and 24 (XOR) on Node (5 runs, `sweep.log`) and was not run on
+  diag/D.
+- **Exceptions on default flags** (Node, 5 runs, `sweep.log`; d8 reads 0 in all three): `EliasFano.access` with 31 low
+  bits reads 15 to 16. `WindowFold` SUM with positions past 2^31 read 13 and 14 in one run and 0 in four.
+  `WindowFoldUint32` AND `query` reads 1 to 2. None of them was traced to a cause.
+- **Law:** 1.
+- **Gate:** none for these classes. `test/SamplerMaglev.test.js` runs `--no-turbofan` for the samplers only, and the
+  torture lanes run with default flags. Even with TurboFan off three lanes would miss it: the BucketQueue lane meets
+  hardly any empty bucket, the WindowFoldUint32 lane pushes 16-bit masks, and the CoarseTimerWheel lane reads 0.
+- **Reopen only with:** still open. For shapes 1 to 3, a build that keeps ids of 2^31 and up and reads 0 under
+  `--no-turbofan`; for the rest, a cause shown by changing only that code.
+
 ## C. Gates that had to be given teeth
 
 ### C1. A seed-equality lane is blind to missing seed mixing
@@ -127,6 +293,7 @@ and `decisions/`; they are not copied here.
 - **Root cause:** the keys came from an array V8 stores as raw doubles, so reading a key to pass it to a call made the
   heap number. The control wrote into the same kind of array and allocated nothing.
 - **Evidence:** `.handoff/sampler-1140/flake/` exp7 (flawed) and exp8 (keys and control in arrays that hold objects):
-  the library reads 0 (`has` 0 or 1), the control 16.
+  the library reads 0 (`has` 0 or 1) with these positive keys, the control 16. Large negative keys do allocate on Node:
+  B1, case 3.
 - **Law:** a zero-GC probe needs a control that reads above zero before any of its numbers count.
 - **Reopen only with:** not applicable; this is a rule for probes.

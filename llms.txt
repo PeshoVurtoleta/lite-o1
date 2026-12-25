@@ -937,18 +937,27 @@ when you want to keep only the last N and never block.
   live epoch, NEVER by a 0 key / value ("null is not zero"). Deletion writes the dead stamp
   0 -- cuckoo needs no tombstones.
 - Hash: an inline murmur-style int32 finalizer over the 53-bit key (low 32 bits + high 21
-  bits + sign) with two decorrelated per-instance seeds, all int32 math (no coercion, no heap
-  double on 64-bit Node; see the known issue).
-- KNOWN ISSUE (1.13.3): on pointer-compressed V8, the build type Chrome and Electron use, a loop
-  of delete + set can allocate about 12 bytes per iteration (the size of one number), so
-  CuckooMap is not zero-GC there. Results are correct. get / has measured 0 in the same test, but
-  with inlining turned off get allocates too. Node is not affected. Measured on a
-  pointer-compressed d8 15.7.37, 25 of 25 runs, 2026-12-23, not inside a browser. To be fixed in
-  the next release. LEDGER.md (repository only) entry B1.
+  bits + sign) with two decorrelated per-instance seeds, all int32 math (no coercion). The key
+  and the hash can still become heap numbers in 1.13.3; see the known issue.
+- KNOWN ISSUE (1.13.3): CuckooMap is not zero-GC for every key and value, neither on Node nor on
+  pointer-compressed V8, the build type Chrome and Electron use. Results are correct. A large key
+  here is one outside [-2^31, 2^31) on 64-bit Node, or outside [-2^30, 2^30) on
+  pointer-compressed V8. These cases allocate:
+  - both engines: get, has, set and delete of a large negative key, on every call;
+  - both engines: a set that moves other entries (an eviction), when a moved key is large or a
+    moved value is fractional;
+  - pointer-compressed V8 only: a loop of delete + set, with small keys too, about 12 bytes per
+    iteration (the size of one number).
+  With small whole-number keys and values, get, has and delete + set read 0 on Node. Measured
+  2026-12-23 with default flags on Node v26.8.2 and a pointer-compressed d8 15.7.37, at least 3
+  runs per case, not inside a browser, with keys stored in an ordinary array. Keys read from a
+  Float64Array or computed in the loop give other counts, some lower and some higher. A fix is
+  planned for the next release. Figures and causes: LEDGER.md (repository only) entry B1.
 
 Hot surface:
 
-- set(k, v) -> this        Insert / update. AMORTIZED O(1), zero-alloc on the common path.
+- set(k, v) -> this        Insert / update. AMORTIZED O(1), zero-alloc on the common path
+                        (1.13.3 has exceptions: see KNOWN ISSUE above).
                         Guards typeof of BOTH k and v FIRST (a Symbol / BigInt / object never
                         coerces); a bad key / value throws [lite-o1] a byte-identical no-op. An
                         UPDATE of a present key overwrites the value (no eviction, size
