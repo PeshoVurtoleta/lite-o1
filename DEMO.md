@@ -78,9 +78,9 @@ landing through v1.9.0-v1.11.0). Every one now has a scene home:
 - Scene 03: CoarseTimerWheel joins as the NEAR-UNBOUNDED, NON-CASCADING, APPROXIMATE third
   wheel against TimerWheel (bounded + exact) and HierarchicalTimerWheel (bounded 2^26 +
   exact + cascade).
-- Scene 04: AliasTable joins the casino as the WEIGHTED-draw complement (Vose, worst-case
+- Scene 04: AliasTable joins the casino as the WEIGHTED-draw complement (alias method, worst-case
   O(1)) to RandomSet's UNIFORM draw; Reservoir joins as the STREAMING uniform sampler
-  (Vitter R, fixed memory k over an unbounded stream); and RankSelect + EliasFano join as
+  (Algorithm R, fixed memory k over an unbounded stream); and RankSelect + EliasFano join as
   the SUCCINCT static cameo (rank/select/access over a frozen bitvector, the succinct
   siblings of SparseTable's build-once/query-forever shape).
 
@@ -89,7 +89,7 @@ landing through v1.9.0-v1.11.0). Every one now has a scene home:
 | 01 | Sparse World       | SparseSet, CuckooMap, BitSet                          | memory architecture: swap-and-pop defrag; bucketized cuckoo kick; dense bitfield walk + set-algebra |
 | 02 | Sliding Extremes   | RingLog, RingDeque, MonoDeque, MinStack, WindowFold, WindowFoldUint32 | telemetry: lossy vs fail-closed ring; sliding-window min/max envelope; general worst-case rolling sum/mean; bitwise OR/AND/XOR window fold |
 | 03 | Connectivity+Timers| TimerWheel, HierarchicalTimerWheel, UnionFind, CoarseTimerWheel | game loop: single-wheel horizon overflow -> HTW cascade; islands; near-unbounded non-cascading approximate wheel |
-| 04 | Priority & Sampling| BucketQueue, SparseTable, RandomSet, FreqO1, AliasTable, Reservoir, RankSelect, EliasFano | graph + casino: Dijkstra wavefront; static RMQ heatmap; O(1) uniform sample/LFU; weighted O(1) Vose draw; streaming reservoir sample; succinct rank/select/access |
+| 04 | Priority & Sampling| BucketQueue, SparseTable, RandomSet, FreqO1, AliasTable, Reservoir, RankSelect, EliasFano | graph + casino: Dijkstra wavefront; static RMQ heatmap; O(1) uniform sample/LFU; weighted O(1) alias draw; streaming reservoir sample; succinct rank/select/access |
 
 ---
 
@@ -207,20 +207,21 @@ landing through v1.9.0-v1.11.0). Every one now has a scene home:
 - **Casino side panel**: **RandomSet** picks in exact O(1) (`sample`/`removeRandom`
   over the SparseSet substrate); **FreqO1** maintains an O(1) LFU of collisions via
   intrusive-list promotions -- no `.sort()`, `popMin()` is the min bucket head.
-- **AliasTable** (Vose weighted sampler): the WEIGHTED-draw complement to RandomSet's
+- **AliasTable** (alias-method weighted sampler, Walker with Vose's O(n) build): the WEIGHTED-draw complement to RandomSet's
   UNIFORM draw. A frozen loot / drop table (fixed weight vector) drawn by WEIGHT in
-  WORST-CASE O(1) -- two per-instance LCG advances + one compare + one read, independent
+  WORST-CASE O(1) -- one per-instance LCG advance + one multiply + one compare + one read, independent
   of n and of the weight spread. The empirical draw histogram converges to the target
   weights (`weightOf(i)`, drawn as cyan ticks); the per-instance seed makes the sequence
   replayable (`clear()` resets the PRNG). The O(n) BUILD is the disclosed one-time
   co-headline (paid once at construction, excluded from the per-draw claim) -- the same
   build-once / immutable / query-only shape as SparseTable. The naive foil rebuilds an
   O(n) cumulative array per draw and linear-scans it; the counter climbs with n.
-- **Reservoir** (Vitter's Algorithm R): the STREAMING uniform sampler -- the third
+- **Reservoir** (Algorithm R): the STREAMING uniform sampler -- the third
   sampling point next to RandomSet (uniform over a MATERIALIZED set) and AliasTable
   (weighted over a STATIC vector). It draws a uniform sample of an UNBOUNDED stream in
-  FIXED memory k, storing NOTHING but the sample; `add()` is WORST-CASE O(1) (one LCG
-  advance + one compare + one conditional store), 0 B/op, independent of items seen.
+  FIXED memory k, storing NOTHING but the sample; `add()` is WORST-CASE O(1) (one xoroshiro64*
+  step, two when the item can be kept, + one compare + one conditional store), 0 B/op in
+  optimised (TurboFan) code, independent of items seen.
   In the band above the bucket strip, a row of k retained slots shimmers -- each slot
   brighter the more recent its retained stream item (read via the library's own public
   `get(i)`) -- as newer items replace older samples; the Truth Panel reads `seen`

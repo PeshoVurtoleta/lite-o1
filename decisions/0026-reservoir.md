@@ -85,3 +85,32 @@ twentieth member and completes the sampling trio.
   instead -- see call 4.
 - **A weighted / sliding-window reservoir in this member.** Out of scope -- a
   distinct algorithm (A-Res / A-ExpJ), a possible future sibling, not this member.
+
+## Amendment 2026-12-25, for 1.14.0: 64-bit generator, mixed seeds, "exact" withdrawn
+
+The text above stays as history. This amendment replaces decision 5's generator, the index and bias figure in
+decision 6, the "integer-exact" reason in decision 4, and the words "exact uniform".
+
+**What was wrong.** The index was `floor(s / 2^32 * (n+1))` on one 32-bit LCG word. In a long stream some slots could
+never be overwritten: with k = 64, 32 of 64 at 2^33 items seen and 60 of 64 at 2^36. The word limits the draw long
+before 2^53, so decision 4 gave the wrong reason. Neighbouring seeds also gave nearly the same first draw.
+
+**What is used now.** No LCG. xoroshiro64* (Blackman and Vigna), 64 bits of state in two int32 words. One step per item
+once full, and a second step only when the item can be kept. The index is `j = floor((hi + lo / 2^32) * (n + 1) / 2^32)`,
+a 64-bit draw. The sample is uniform (Algorithm R). Per `add`: one generator step (two when the item can be kept), one
+compare, one conditional store. The constructor mixes the seed once (fmix32, the MurmurHash3 finalizer by Austin
+Appleby, of the seed XOR a constant of its own for each word). So a counter is a fine seed source: seeds q and q + 1
+give unrelated streams, and the same seed in another class gives an unrelated stream. Two reservoirs with the same seed
+still give identical sequences. `Date.now()` alone repeats within one millisecond. Use `crypto.getRandomValues` for a
+seed nobody can guess; the generator stays statistical, not cryptographic. `seed` returns the caller's seed as uint32.
+`reset()` replays the stream; `clear()` continues it. Seeded sequences differ from 1.13.x; pin `~1.13` to keep the old
+ones.
+
+**Known limits.**
+
+- Draw bias, as a relative gap between two slots for a 64-bit integer draw: it grows with the stream, about 0.0000060%
+  by 2^40 items and about 0.049% near the 2^53 limit. The rounding of doubles is not included.
+- 2^53 is where the `seen` counter stops being exact and `add` throws. It is not the draw's limit.
+- `get` of a fractional value can allocate one number per call (LEDGER.md B3).
+
+**Credits.** Algorithm R is due to Alan Waterman and is described by J. S. Vitter (1985). See also Knuth, Vol. 2, 3.4.2.

@@ -57,3 +57,6 @@ Therefore:
 - A byte-identical test proves clear() zeroes nothing: snapshot the dense +
   sparse ArrayBuffers, clear, assert the bytes are unchanged, then confirm every
   prior key reads absent and a stale pointer cannot masquerade as present.
+
+Reference (added 2026-12-25): P. Briggs, L. Torczon, "An Efficient Representation for Sparse Sets", ACM LOPLAS 2(1-4),
+1993, 59-69. It is the standard reference for the dense / sparse cross-check and the O(1) clear.

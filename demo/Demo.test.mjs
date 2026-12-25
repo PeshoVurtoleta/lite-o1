@@ -1888,8 +1888,8 @@ test('0-B/op: 200k Scene-04 AliasTable weighted-draw frames allocate ~0 bytes/op
         return;
     }
     // World allocated ONCE, outside the measured loop (mirrors the torture harness). This frame draws
-    // AT_DRAWS weighted outcomes off the REAL AliasTable (each worst-case O(1): two LCG advances + one
-    // compare + one read) and folds them into a reused Float64 tally -- no per-frame closure and no
+    // AT_DRAWS weighted outcomes off the REAL AliasTable (each worst-case O(1): one LCG advance + one
+    // multiply + one compare + one read) and folds them into a reused Float64 tally -- no per-frame closure and no
     // boxed HeapNumber (the counters live in typed-array slots). If either slipped in, maxMinor:0 catches it.
     const world = createAliasWorld(0x51ed270b);
     // 60k warmup: this gate runs AFTER the faithfulness suite (warmer/noisier heap + JIT), so let
@@ -2079,7 +2079,8 @@ test('0-B/op: 200k Scene-04 Reservoir streaming-sampler frames allocate ~0 bytes
         return;
     }
     // World allocated ONCE, outside the measured loop. This frame feeds RSV_RATE items into the REAL Reservoir
-    // (each add() WORST-CASE O(1): one LCG advance + one compare + one conditional store into fixed-k memory).
+    // (each add() WORST-CASE O(1): one xoroshiro64* step, two when the item can
+    // be kept, + one compare + one conditional store into fixed-k memory).
     // The stream cursor + seen live in Float64 slots -- no boxed HeapNumber; if one slipped in, maxMinor:0 catches it.
     const world = createReservoirWorld(RSV_K, 0x51ed270b);
     for (let i = 0; i < 60000; i++) frameReservoir(world);

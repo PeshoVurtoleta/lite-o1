@@ -227,7 +227,7 @@ export function makeSubject(member, n, rng) {
     if (member === 'AliasTable') {
         // A STATIC build-once Vose sampler (built here, OUTSIDE the timed op -- the O(n) build is
         // the disclosed co-headline, EXCLUDED from the per-op claim). The hot op is sample() --
-        // worst-case O(1): two LCG advances + one Float64 compare + one Uint32 read, INDEPENDENT
+        // worst-case O(1): one LCG advance + one multiply + one Float64 compare + one Uint32 read, INDEPENDENT
         // of n and the weight distribution. The returned index folds into SINK.
         const w = new Float64Array(n);
         for (let k = 0; k < n; k++) w[k] = (k & 63) + 1; // all positive, a spread of weights
@@ -259,7 +259,7 @@ export function makeSubject(member, n, rng) {
     }
     if (member === 'Reservoir') {
         // A reservoir primed to STEADY FULL (seen >= k = n), so every hot add() takes the Algorithm R
-        // sampling branch: one NR-LCG advance + one compare + a (probability k/i) conditional store --
+        // sampling branch: one xoroshiro64* step (two when the item can be kept) + one compare + a (probability k/i) conditional store --
         // WORST-CASE O(1), never a run. The O(1) fill phase runs OUTSIDE the timed op. The seen counter
         // (mutated every add) folds into SINK so V8 cannot elide the sampling work.
         const r = new Reservoir(n, 0x9e3779b1);
@@ -767,8 +767,8 @@ export function makeBaseline(member, n) {
     if (member === 'AliasTable') {
         // An alloc-free O(n) cumulative-scan sampler: a Float64 prefix-sum array of the SAME
         // weights, drawn by picking a uniform in [0, total) and LINEARLY SCANNING for the first
-        // prefix >= it -- the obvious approach before Vose's alias method. A full factor of n
-        // lost per draw, so it collapses as n grows -> O(n), timed gently. Uses the same LCG.
+        // prefix >= it -- the obvious approach before the alias method (Walker, with Vose's O(n) build). A full factor of n
+        // lost per draw, so it collapses as n grows -> O(n), timed gently. Uses its own plain LCG, not AliasTable's.
         const cum = new Float64Array(n);
         let total = 0;
         for (let k = 0; k < n; k++) { total += (k & 63) + 1; cum[k] = total; }

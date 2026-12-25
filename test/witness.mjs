@@ -1780,8 +1780,8 @@ if (!bsAllOk) {
 // AliasTable witness -- WORST-CASE-O(1) Vose weighted `sample` vs a naive O(n)
 // cumulative-scan sampler, the suite's SECOND static build-once member.
 // ===========================================================================
-// AliasTable.sample() is worst-case O(1) (two LCG advances + one Float64 compare + one Uint32
-// read, INDEPENDENT of n and of the weight distribution). The foil is the default a working
+// AliasTable.sample() is worst-case O(1) (one LCG advance + one multiply + one Float64 compare + one
+// Uint32 read, INDEPENDENT of n and of the weight distribution). The foil is the default a working
 // programmer reaches for: a cumulative-weight array scanned LINEARLY per draw -- O(n) per sample,
 // so ops/ms collapses as n grows (a TRUE O(n) foil, the <= 0.55 bar, like the SparseTable /
 // RingLog scan foils). The O(n) BUILD is excluded from the timed op (built once, outside the
@@ -1846,7 +1846,7 @@ console.log('');
 console.log('  AliasTable flatness (n >= ' + nStr(AT_GATE_MIN) + '): ' + fmt(at.flatness) + '   (gate >= 0.70)');
 console.log('  naive foil flatness (last/first): ' + fmt(naiveCum.flatness) + '   (gate <= 0.55 -- true O(n) collapse)');
 console.log('  min AliasTable/naive ratio:       ' + fmt(atRatio) + 'x  (gate >= 1.50x)');
-// NO MAX-single-op line: sample is WORST-CASE O(1) (two LCG advances + one compare + one read,
+// NO MAX-single-op line: sample is WORST-CASE O(1) (one LCG advance + one multiply + one compare + one read,
 // independent of n and the weight skew), never a run. The O(n) BUILD + 2n Float64/Uint32 SPACE
 // are the disclosed co-headline (paid once at construction, outside the timed op), not a per-op
 // spike. The flat sample line IS the worst-case claim (the O(n) cumulative scan is the 0.55 rival).
@@ -2243,8 +2243,8 @@ if (!efAllOk) {
 // O(1)/item) vs a naive sampler that RE-DERIVES its uniform sample from scratch
 // on each item (a full O(n) pass over the whole retained stream).
 // ===========================================================================
-// Algorithm R MAINTAINS the uniform k-sample INCREMENTALLY: each add is worst-case O(1) (one NR-LCG
-// advance + one compare + a probability-k/i conditional store), INDEPENDENT of how many items seen, so
+// Algorithm R MAINTAINS the uniform k-sample INCREMENTALLY: each add is worst-case O(1) (one
+// xoroshiro64* step, two when the item can be kept, + one compare + a probability-k/i conditional store), INDEPENDENT of how many items seen, so
 // throughput stays FLAT as the stream grows. The naive foil keeps the whole stream and re-derives the
 // sample from scratch every item with a single O(n) pass (reservoir-from-scratch, k=1) -- O(n) per
 // item, so ops/ms collapses as n grows. (The foil also pays O(n) MEMORY vs Reservoir's fixed k slots --
@@ -2306,8 +2306,8 @@ console.log('  Reservoir add flatness (n >= ' + nStr(RV_GATE_MIN) + '): ' + fmt(
 console.log('  naive foil flatness (last/first): ' + fmt(rvFoil.flatness) + '   (gate <= 0.55 -- true O(n) collapse)');
 console.log('  min Reservoir/naive ratio:        ' + fmt(rvRatio) + 'x  (gate >= 1.50x)');
 // add is WORST-CASE O(1) (Algorithm R never scans a run) -- so there is NO max-single-op line; the flat
-// add line + the disclosed <= n/2^32 multiply-bias is the honest claim. get(i) is O(1) too (proven flat
-// + 0-alloc by the torture gate). The foil's O(n) MEMORY is the other half of the story (decisions/0026).
+// add line + the disclosed small bias of the 64-bit draw is the honest claim. get(i) is O(1) too (proven flat
+// + 0-alloc for whole numbers by the torture gate). The foil's O(n) MEMORY is the other half of the story (decisions/0026).
 
 const rvOk = rvw.flatness >= 0.70;
 const rvFoilOk = rvFoil.flatness <= 0.55;

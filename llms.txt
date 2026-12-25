@@ -77,15 +77,16 @@ RingLog).
   MULTI-WORD structure; @zakkster/lite-fastbit32 stays the single 32-flag word and
   @zakkster/lite-scheduler's FastBitScheduler the bit-bucket scheduler (design-parity only, ZERO
   runtime dep). Fixed capacity, fail closed at construction; test/firstSet/nextSet/lastSet/prevSet never throw.
-- `AliasTable` -- class. A zero-GC, WORST-CASE O(1) STATIC Vose weighted sampler -- the suite's
+- `AliasTable` -- class. A zero-GC (in optimised (TurboFan) code), WORST-CASE O(1) STATIC alias-method
+  weighted sampler (Walker's alias method with Vose's O(n) build) -- the suite's
   SECOND static build-once / immutable member and the WEIGHTED complement to RandomSet's uniform
   draw. Build a table from a fixed weight vector ONCE (an O(n) precompute), then sample() draws an
-  outcome index in [0, n) by WEIGHT in worst-case O(1) (two LCG advances + one Float64 compare +
-  one Uint32 read, independent of n and of the weight distribution). Loot tables, weighted
+  outcome index in [0, n) by WEIGHT in worst-case O(1) (one LCG advance + one multiply + one Float64
+  compare + one Uint32 read, independent of n and of the weight distribution). Loot tables, weighted
   load-balancing, Monte-Carlo, procedural generation. The O(n) BUILD and 2n Float64/Uint32 SPACE
   are a DISCLOSED co-headline paid once at construction (the SparseTable precedent). weightOf(i)
   reads the original input weight; the caller's weights are COPIED in (immutable); a per-instance
-  seeded LCG makes it reproducible (clear() resets to the seed). Build-once, sample-only (NO
+  seeded LCG makes it reproducible (clear() replays the stream). Build-once, sample-only (NO
   mutators / reweight); fail closed at construction, sample()/weightOf() never throw.
 - `CoarseTimerWheel` -- class. A zero-GC, WORST-CASE O(1), NON-CASCADING, near-unbounded
   timing wheel with an APPROXIMATE (bounded, one-sided-LATE) fire time -- the Linux-4.8
@@ -140,24 +141,27 @@ RingLog).
   on an unsorted / out-of-range source (typeof-first, before any alloc); queries never throw (bad i ->
   access undefined; x > max or bad x -> nextGEQ -1). Elias-Fano's sub-log successor is a DEFERRED
   follow-on's job (@zakkster/lite-loglogn); for arbitrary-index range queries use @zakkster/lite-logn.
-- `Reservoir` -- class. A zero-GC, WORST-CASE O(1)-per-item exact uniform k-sampling reservoir over an
-  UNBOUNDED stream (Vitter's Algorithm R). Keep a uniform-random sample of `capacity` (k) items drawn
+- `Reservoir` -- class. A zero-GC, WORST-CASE O(1)-per-item uniform k-sampling reservoir over an
+  UNBOUNDED stream (Algorithm R). Keep a uniform-random sample of `capacity` (k) items drawn
   from a stream of unknown, unbounded length in FIXED memory k -- add(v) stores the first k items, then
   for the i-th item (1-indexed) retains it with probability k/i by overwriting a uniformly chosen slot
-  (one per-instance NR-LCG advance + one compare + one conditional store). So add / get are WORST-CASE
-  O(1) 0 B/op and it prints NO max-single-op line (the MinStack / TimerWheel worst-case cohort). The
+  (one xoroshiro64* step, two when the item can be kept, + one compare + one conditional store). So add /
+  get are WORST-CASE O(1); in optimised (TurboFan) code add is 0 B/op, and a get of a fractional value
+  can allocate one number per call. It prints NO max-single-op line
+  (the MinStack / TimerWheel worst-case cohort). The
   STREAMING uniform sampler completing the trio: RandomSet draws uniformly from a MATERIALIZED live set
   (stores every member), AliasTable is the STATIC WEIGHTED draw, Reservoir samples uniformly from an
   UNBOUNDED stream storing NOTHING but the sample. The reservoir IS the sample -- read it with get(i) /
   forEach / iterate (there is deliberately NO sample()). size (= min(seen, k)) / seen (stream count) /
   capacity (= k) / seed are O(1) getters; forEach(fn) is the O(size) scan exception. clear() empties
   without reseeding (the RNG stream continues); reset() empties AND restores the seed (replays the exact
-  draws). The high-bits multiply index has a residual bias <= n / 2^32 (DISCLOSED, no rejection loop --
+  draws). The 64-bit draw has a small residual bias that grows with the stream: up to about
+  0.0000060% by 2^40 items, about 0.049% near the 2^53 limit (DISCLOSED, no rejection loop --
   it would break worst-case O(1)); sampling is statistical, not cryptographic. Fixed k EXACT (not
   power-of-two rounded). Fail closed at construction (a bad k / seed throws typeof-first, before any
   alloc), on a non-clean value (typeof-first, byte-identical no-op), and at the 2^53 seen-count ceiling;
   get() never throws (a bad i -> undefined). For a weighted stream sample (A-Res) or a sliding-window
-  sample, neither ships -- Reservoir is the exact uniform whole-stream sampler.
+  sample, neither ships -- Reservoir is the uniform whole-stream sampler.
 - `WindowFoldUint32` -- class. The BITWISE / MASKING sliding-window engine: a zero-GC, WORST-CASE O(1)
   general FIFO sliding-window fold over a frozen BITWISE operator (OR / AND / XOR) on 32-bit MASKS, over
   TWO Uint32Array columns (the DABA-Lite de-amortized core, identical to WindowFold). It is its OWN class,
@@ -418,9 +422,10 @@ size any host allocates. The throw stays; the note is the disclosure.
 - seed: RNG seed; ANY integer (coerced into the uint32 domain via >>> 0), default
   0x9e3779b1. Validated fail-closed at the ctor door (non-integer / non-number
   throws [lite-o1], typeof-guarded FIRST so a Symbol / BigInt never reaches
-  coercion). Stored in a per-instance field -- NEVER module-level RNG state.
+  coercion). Mixed once in the ctor, then stored in a per-instance field -- NEVER
+  module-level RNG state.
 
-Hot surface (all WORST-CASE O(1), zero allocation):
+Hot surface (all WORST-CASE O(1), zero allocation in optimised (TurboFan) code):
 
 - add(k) -> this          Add k (idempotent). Fail closed: a bad key throws
                           [lite-o1]; a new key past capacity throws.
@@ -429,7 +434,8 @@ Hot surface (all WORST-CASE O(1), zero allocation):
                           throws.
 - sample() -> number|undefined  A uniform-random live member WITHOUT removing it
                           (a pure peek of the SET; it DOES advance the RNG word).
-                          undefined on empty, NEVER throws.
+                          undefined on empty, NEVER throws. With more than 2^31
+                          members sample() can allocate (1.13.3 does too).
 - removeRandom() -> number|undefined  Remove AND return a uniform-random live member
                           via the same swap-last delete uses (cross-check stays
                           exact). undefined on empty, NEVER throws.
@@ -440,17 +446,26 @@ Hot surface (all WORST-CASE O(1), zero allocation):
 - [Symbol.iterator]()    O(size) scan, insertion order; ALLOCATES per protocol --
                           use forEach for the alloc-free scan.
 
-RNG + bias (LOCKED): the index is the HIGH bits of the advanced NR LCG word --
-s = (s * 1664525 + 1013904223) >>> 0, then idx = floor(s / 2^32 * n) -- NOT s % n
-(the LCG's low bits are weak). NO rejection sampling (it would break worst-case
-O(1)); the residual multiply-bias is <= n/2^32 (negligible for any n this substrate
-holds) and is DISCLOSED, not coded around. Uniformity is STATISTICAL, not
-cryptographic (draw from crypto for adversarial use).
+RNG + bias (LOCKED): a 32-bit LCG (period 2^32), one advance per draw, int32 state:
+s = (Math.imul(s, 1812433253) + 1013904223) | 0, then idx = floor((s >>> 0) / 2^32 * n)
+(the HIGH bits, NOT s % n -- the LCG's low bits are weak). NO rejection sampling (it would
+break worst-case O(1)). The relative bias between two members is at most
+1 / floor(2^32 / n): about 0.023% at 1e6 members, about 1.6% just under 2^26, 0 when n
+divides 2^32, and by the formula 100% (one member twice as likely as another) for every n
+from 2^31 + 1 to 2^32 - 1, 0 again at the 2^32 cap. In a large set (from about 65,536
+members up) only some members can follow a given one, at most about 2^32 / n of them.
+DISCLOSED, not coded around. Uniformity is STATISTICAL, not cryptographic (draw from
+crypto for adversarial use).
 
-Determinism: the seed is per-instance and defaults to a constant, so two
-DEFAULT-seeded RandomSets holding the same members produce IDENTICAL
-sample()/removeRandom() sequences -- pass distinct seeds to decorrelate. A given
-seed fully reproduces its stream. -0 aliases key 0 via the uint32 coercion.
+Seeds (RandomSet, AliasTable, Reservoir): each class mixes its seed once in the
+constructor (fmix32, the MurmurHash3 finalizer by Austin Appleby, of the seed XOR a
+constant of its own). So a counter is a fine seed source: seeds q and q + 1 give unrelated
+streams, and the same seed in another class gives an unrelated stream. Two instances of
+ONE class with the same seed (e.g. two DEFAULT-seeded RandomSets holding the same members)
+still produce IDENTICAL sequences. Date.now() alone repeats within one millisecond; use
+crypto.getRandomValues for a seed nobody can guess (the generators stay statistical).
+RandomSet.clear() continues the stream. Seeded sequences differ from 1.13.x; pin ~1.13 to
+keep the old ones. -0 aliases key 0 via the uint32 coercion.
 
 ## FreqO1
 
@@ -1162,7 +1177,8 @@ counts are the honest co-headline (like SparseTable's build).
 
     new AliasTable(weights, seed = 0x9e3779b1)
 
-- A WORST-CASE O(1) STATIC Vose weighted sampler: build a table from a fixed weight vector ONCE
+- A WORST-CASE O(1) STATIC alias-method weighted sampler
+  (Walker's alias method with Vose's O(n) build): build a table from a fixed weight vector ONCE
   (an O(n) precompute), then draw an outcome index in [0, n) by WEIGHT in worst-case O(1). The
   WEIGHTED complement to RandomSet (which draws UNIFORMLY): loot tables, weighted load-balancing,
   Monte-Carlo, procedural generation -- all otherwise hand-roll an O(n) cumulative scan. The
@@ -1173,43 +1189,60 @@ counts are the honest co-headline (like SparseTable's build).
   at least one strictly > 0; a non-array / empty / bad-length weights, or a NaN / +/-Infinity /
   negative / non-numeric element, or an all-zero vector, throws [lite-o1] (typeof guard FIRST so a
   Symbol / BigInt never coerces), thrown BEFORE any table is allocated so nothing half-built escapes.
-- seed: optional RNG seed; any integer (coerced to uint32), default 0x9e3779b1, per-instance.
+- seed: optional RNG seed; any integer (coerced to uint32), default 0x9e3779b1, per-instance, mixed
+  once in the ctor (see Seeds under RandomSet).
 - Substrate (flat SoA, pointer-free): `_prob` (Float64Array(n)) per-column accept probability in
   [0, 1]; `_alias` (Uint32Array(n)) per-column fallback outcome; `_w` (Float64Array(n)) the owned
   copy of the input weights (weightOf reads it). The Vose build partitions the scaled weights into
   small (<1) / large (>=1) worklists over ONE pre-allocated Int32Array scratch (a small stack from
   the front, a large stack from the back -- no per-step allocation); scratch + scaled temporaries
-  are discarded build locals, never instance fields. PRNG: a per-instance Numerical-Recipes LCG
-  (s = (s*1664525 + 1013904223) >>> 0), DUPLICATED inline (RandomSet's idiom) so there is no shared
-  mutable module state and tree-shaking stays intact.
+  are discarded build locals, never instance fields. PRNG: a per-instance 32-bit LCG (period 2^32),
+  int32 state, one advance per sample(): s = (Math.imul(s, 1812433253) + 1013904223) | 0,
+  DUPLICATED inline (RandomSet's idiom) so there is no shared mutable module state and tree-shaking
+  stays intact.
 
-Hot surface (sample is WORST-CASE O(1), zero allocation):
+Hot surface (sample is WORST-CASE O(1), zero allocation in optimised (TurboFan) code):
 
 - sample() -> index          Draw an outcome index in [0, n) by weight. WORST-CASE O(1), zero-alloc,
-                             NEVER throws for any PRNG state. Two LCG advances: the first word's
-                             HIGH bits pick a column (floor(s / 2^32 * n), NOT s % n -- the LCG's
-                             low bits are weak), the second word's high bits give a uniform in
-                             [0, 1) compared against _prob[col]; below it accept the column, else
-                             fall through to its alias. Advances the per-instance RNG word.
+                             NEVER throws for any PRNG state. One LCG advance: the new word's
+                             HIGH bits pick a column (floor((s >>> 0) / 2^32 * n), NOT s % n --
+                             the LCG's low bits are weak); the SAME word times 0x9E3779B1
+                             (Math.imul(s, 0x9E3779B1) >>> 0, as a fraction of 2^32) is compared
+                             against _prob[col]; below it accept the column, else fall through to
+                             its alias. Advances the per-instance RNG word.
 - weightOf(i) -> number      The ORIGINAL input weight of outcome i (from the owned copy). O(1).
                              A non-integer / out-of-range i returns 0 and NEVER throws (a
                              zero-weight outcome is never sampled anyway; typeof guard FIRST).
-- clear() -> this            Reset the PRNG to the construction seed. O(1). The table is IMMUTABLE
+- clear() -> this            Reset the PRNG to the construction seed (replays the stream). O(1).
+                             The table is IMMUTABLE
                              (nothing else to reset), so the sample() sequence restarts exactly.
 - forEach(fn) -> void        Invoke fn(weight, index, table) over the original weights in outcome
                              order, alloc-free. O(n) -- the documented scan exception. A HOISTED
                              callback keeps it allocation-free.
 - size (getter)              Number of outcomes n (sample() returns an index in [0, size)).
-- seed (getter)             The RNG seed clear() resets to (uint32).
+- seed (getter)             The caller's seed as uint32 (not the mixed word).
 
 Build-once, sample-only: there are NO mutators (no reweight / update-weight -- a reweight is an
 O(n) rebuild, disclosed as future work) and no [Symbol.iterator]. The only allocator is the
 constructor; sample / weightOf / forEach allocate ZERO bytes.
 
-Worst-case honesty: sample() is WORST-CASE O(1) (two LCG advances + one compare + one read,
-independent of n and the weight skew), so like SparseTable / BitSet it prints NO MAX-single-op
+Worst-case honesty: sample() is WORST-CASE O(1) (one LCG advance + one multiply + one compare + one
+read, independent of n and the weight skew), so like SparseTable / BitSet it prints NO MAX-single-op
 line -- the flat sample line IS the claim. The O(n) BUILD + 2n Float64/Uint32 SPACE are the honest
 co-headline (paid once at construction, EXCLUDED from the per-op claim, the SparseTable precedent).
+
+Bias and accept error (DISCLOSED). Column pick: the relative bias between two columns is at most
+1 / floor(2^32 / n), about 1.6% just under 2^26. The accept word depends on the column word, so a
+column's accept share is a little off. "Worst error" = the largest gap, over any column and any
+threshold, between the share of draws a column really accepts and its table probability (absolute,
+in percentage points of that column):
+- worst error: about 0.0075% at 65,536 outcomes, about 0.090% at 1,048,576, about 0.32% at
+  4,194,304; about 4.2% at 2^26 (computed once, not gated).
+- accept probability 0.01, worst relative error: about 5.0% at 2^20, about 12% at 2^22; about 210%
+  at 2^26, where about 38% of such columns never accept (computed once, not gated).
+- with n = 2^b equal weights, the lowest bit of the returned index repeats every 2^(33 - b) draws
+  (8192 at 2^20, 128 at 2^26).
+For tables of many millions of outcomes, know these figures.
 
 ## WindowFold
 
@@ -1368,22 +1401,27 @@ for a monotone integer SEQUENCE built on it. Sub-logarithmic predecessor/success
 - k: the reservoir size (sample capacity), an integer in [1, 2^31]. EXACT -- NOT rounded to a power of
   two (there is no ring, no & MASK; the capacity getter reports the constructed integer verbatim).
 - seed: ANY integer, coerced to uint32 via >>> 0, default 0x9e3779b1. Per-instance -- NEVER module-level
-  RNG state (the NR-LCG is duplicated inline like RandomSet / AliasTable, so tree-shaking stays intact).
+  RNG state (the generator is inlined in add(), so tree-shaking stays intact). Mixed once in the ctor
+  into two int32 state words (see Seeds under RandomSet).
 - Constructor fails closed (typeof-guard FIRST so a Symbol / BigInt never reaches coercion, BEFORE the
   Float64Array(k) is allocated) on a non-integer / out-of-range k or a bad seed.
-- Substrate: ONE Float64Array(k) reservoir + scalars for the seen count n, the live LCG state, and the
-  construction seed. Algorithm R (Vitter): the first k items are stored verbatim; for the i-th item
-  (1-indexed i = n+1) draw j = floor(s / 2^32 * (n+1)) over [0, n] and, iff j < k, overwrite slot j.
-  The RNG does NOT advance during the fill phase (n < k), so two same-seed reservoirs fed the same
-  stream are bit-identical.
+- Substrate: ONE Float64Array(k) reservoir + scalars for the seen count n, the two int32 generator
+  words, and the construction seed. Algorithm R (Alan Waterman, described by Vitter 1985): the first
+  k items are stored verbatim; for the i-th item (1-indexed i = n+1) draw
+  j = floor((hi + lo / 2^32) * (n+1) / 2^32) over [0, n] -- a 64-bit draw -- and, iff j < k, overwrite
+  slot j. The generator is xoroshiro64* (Blackman and Vigna); lo is drawn only when the item can be
+  kept. The RNG does NOT advance during the fill phase (n < k), so two same-seed reservoirs fed the
+  same stream are bit-identical.
 
-Hot surface (add / get WORST-CASE O(1), zero allocation):
+Hot surface (add / get WORST-CASE O(1); in optimised (TurboFan) code add allocates nothing, a get of a
+fractional value can allocate one number per call):
 
 - add(v) -> this            Offer one stream item. Fail closed: a non-clean value throws [lite-o1]
                             (typeof guard FIRST; a byte-identical no-op), and the 2^53 seen-count ceiling
-                            throws (a >= guard -- past it k/i and the index draw stop being integer-exact).
-                            Chainable. WORST-CASE O(1): one typeof check + one ceiling compare + (in the
-                            sampling phase) one LCG advance + one compare + one conditional store.
+                            throws (a >= guard -- past it the seen COUNTER stops being exact; it is not
+                            the draw's limit). Chainable. WORST-CASE O(1): one typeof check + one
+                            ceiling compare + (in the sampling phase) one generator step (two when the
+                            item can be kept) + one compare + one conditional store.
 - get(i) -> number|undefined  The sampled value at reservoir slot i (0-relative, over [0, size)). A
                             non-int / out-of-range / bad i (Symbol / BigInt / -1 / 1.5 / >= size) is
                             undefined, NEVER throws (typeof-first). Reads the SAMPLE, not the stream.
@@ -1397,7 +1435,7 @@ Hot surface (add / get WORST-CASE O(1), zero allocation):
 - size (getter)            Live reservoir fill = min(seen, k).
 - seen (getter)            Total stream items seen so far (the n counter).
 - capacity (getter)        The reservoir size k (sample capacity).
-- seed (getter)            The uint32 seed reset() restores to.
+- seed (getter)            The caller's seed as uint32; reset() replays its stream.
 
 Value contract (LOCKED, IDENTICAL to RingDeque / MonoDeque / MinStack): a pushed value must be
 typeof 'number' AND not NaN. Rejected (throws [lite-o1]): null, undefined, string, Symbol, BigInt, object
@@ -1406,9 +1444,10 @@ runs FIRST so a Symbol / BigInt never reaches arithmetic. -0 stored reads back a
 
 Honesty contract: add / get are WORST-CASE O(1) (Algorithm R never scans a run -- so NO max-single-op
 line; it joins the MinStack / RandomSet / TimerWheel worst-case cohort, NOT the amortized one). The
-high-bits multiply index (floor(s / 2^32 * (n+1)), NOT s % (n+1) whose low bits are weak) carries a
-residual multiply-bias <= n / 2^32 -- DISCLOSED, not coded around (rejection sampling would break the
-worst-case O(1)); uniformity is STATISTICAL, not cryptographic (draw from crypto for adversarial use).
+index is a 64-bit draw (by the HIGH bits, never s % (n+1)); its residual bias grows with the stream:
+up to about 0.0000060% by 2^40 items, about 0.049% near the 2^53 limit -- DISCLOSED, not coded around
+(rejection sampling would break the worst-case O(1)); uniformity is STATISTICAL, not cryptographic
+(draw from crypto for adversarial use).
 Non-overlap: RandomSet draws uniformly from a MATERIALIZED live set (stores every member, supports
 delete); AliasTable is the STATIC WEIGHTED draw from a frozen distribution; Reservoir samples uniformly
 from an UNBOUNDED stream in FIXED memory, storing nothing but the sample (no delete, no re-draw). A
@@ -1481,8 +1520,8 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 - RandomSet valid key: integer in [0, universe); fixed capacity, no growth. Fail
   closed on add, absent on query (null is never coerced to key 0). seed: any integer
   (coerced to uint32), per-instance. sample() / removeRandom() are WORST-CASE O(1),
-  undefined on empty (never throw). High-bits index map (not s % n); residual
-  multiply-bias <= n/2^32 disclosed, no rejection sampling. forEach / [Symbol.iterator]
+  undefined on empty (never throw). High-bits index map (not s % n); relative
+  bias between two members at most 1 / floor(2^32 / n), disclosed, no rejection sampling. forEach / [Symbol.iterator]
   are the O(size) scan exceptions (iterator allocates).
 - FreqO1 valid key: integer in [0, universe); fixed capacity, no growth. Fail closed
   on the mutators add / increment (throws [lite-o1]; null is never coerced to key 0),
@@ -1583,10 +1622,10 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
   are COPIED in, there are NO mutators (no reweight -- an O(n) rebuild, disclosed future work) and
   NO [Symbol.iterator]. Fail closed at CONSTRUCTION (a non-array / empty / bad-length weights, a
   NaN / +/-Infinity / negative / non-numeric element, or an all-zero vector throw [lite-o1]
-  typeof-first, before any table is allocated). sample() is WORST-CASE O(1) (two LCG advances +
-  one compare + one read, independent of n), returns an index in [0, n), NEVER throws; weightOf(i)
-  returns the original weight (0 for a bad index), NEVER throws. PRNG per-instance seeded (LCG
-  duplicated inline, no module state); clear() resets to the seed for reproducibility. The O(n)
+  typeof-first, before any table is allocated). sample() is WORST-CASE O(1) (one LCG advance +
+  one multiply + one compare + one read, independent of n), returns an index in [0, n), NEVER throws;
+  weightOf(i) returns the original weight (0 for a bad index), NEVER throws. PRNG per-instance seeded
+  (a 32-bit LCG duplicated inline, no module state); clear() replays the stream. The O(n)
   BUILD + 2n Float64/Uint32 SPACE are the disclosed co-headline (paid once, EXCLUDED from the per-op
   claim). NO max-single-op line (worst-case cohort). forEach is the O(n) alloc-free scan exception.
 - CoarseTimerWheel valid id: integer in [0, universe); valid delay: integer in [0, MAX_DELAY)
@@ -1618,10 +1657,10 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 
 ## Scripts
 
-- npm test           -- 1184 node:test cases (contract + boundary + differential fuzz).
+- npm test           -- 1250 node:test cases (contract + boundary + differential fuzz).
 - npm run test:types -- tsc --noEmit against O1.d.ts.
 - npm run torture    -- lite-leak + lite-gc-profiler: 0 B/op, 0 major GC, leak-free, plus a
-                        scavenge-count lane (max of two windows <= 2 minor GCs; 46 lanes; WindowFoldMinFracPre
+                        scavenge-count lane (max of two windows <= 2 minor GCs; 49 lanes; WindowFoldMinFracPre
                         gated; WindowFoldMinFrac REPORTED, KNOWN CALL-BOUNDARY). maxPauseMs is REPORTED, not gated.
 - npm run torture:controls -- control arms: each torture gate is proven able to fail (pause must
                         still pass).

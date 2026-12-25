@@ -28,7 +28,7 @@ and `decisions/`; they are not copied here.
 
 ## 0. The laws
 
-1. Zero-GC is a claim about one engine and one code tier. Name both, and test each tier separately. (B1, B2, B4)
+1. Zero-GC is a claim about one engine and one code tier. Name both, and test each tier separately. (A1, B1, B2, B4)
 2. Keep a generator state word that is passed to `Math.imul` as int32 (`| 0`). (B2)
 3. Two seeds giving different output does not prove the seed is mixed. Pin the stored start words. (C1)
 4. A count that flips between two exact values is two compile states, not noise. (D1)
@@ -36,6 +36,28 @@ and `decisions/`; they are not copied here.
 6. A zero-GC test needs large positive, large negative and fractional numbers, passed in and read back. With
    small whole numbers only, it cannot see a key or a value that becomes a heap number. (B1, B3)
 7. A lane for a rare branch counts how often it reached that branch and pins the count exactly. (C2)
+8. A before / after probe prints, for each build, how many calls reached the state it measures. 0 hits = no verdict. (D3)
+
+## A. Refused or parked designs
+
+### A1. CuckooMap candidate G, the fix without the hash copy in `_evict` (DECLINED)
+
+- **What happened:** for B1, candidate G kept the written-out hash in `_h1` and `_h2` and the unary `+` on the moved key
+  and value, but left `_evict` calling `_h1` / `_h2`. It is smaller: `_evict` 249 bytes of bytecode against 484. It was
+  declined for the form that also writes the hash out in `_evict`.
+- **Root cause:** G is clean only when V8 inlines `_h1` and `_h2` into `_evict`. In G they return only a bucket index, so
+  this is not B1 cause 1. The moved key is a plain double there; the likely cause is that passing a large one to a call
+  V8 did not inline makes a heap number, on Node too. With inlining off, evictions of small keys read 0, and of keys
+  above 2^32 7 to 8 on d8 and 10 on Node, per 1e6 (5 runs each, `.handoff/pcbox/raw/r13.log`). Which call allocates was
+  not shown.
+- **Evidence:** `.handoff/cuckoo-fix/runs/h4.out`, d8 15.7.37 with pointer compression, 2026-12-25, build 265f2ce6, 10
+  runs per cell, scavenges per window (evict per 4e6). Default flags: 0 in all four windows, 10 of 10 pass for each of
+  the two seeds. Inlining off: 0 of 10 pass for each seed; `evict` reads 30 to 31, the other three windows 0. The
+  earlier research also saw single runs over the limit of 2 on default flags (d8 4 in 1 of 10, Node 10 in 1 of 5;
+  `.handoff/pcbox/PROPOSAL-cuckoo-pcbox.md`).
+- **Law:** 1. Do not rest a zero-GC claim on an inlining decision.
+- **Gate:** the no-inlining runs of `npm run torture:d8` fail a build that keeps a hash call in `_evict`.
+- **Reopen only with:** its own review, and a run where this form reads 0 with inlining off.
 
 ## B. Defects
 
@@ -86,7 +108,8 @@ and `decisions/`; they are not copied here.
     The exact edge values, and moved values that are large whole numbers, were not measured on 1.13.3.
   - Cause 2: two research builds that differ only in a unary `+` on the moved key and value (Node, 5 runs,
     `review-r1/r1.log`). Without it evictions read 10 to 11 with keys above 2^32, and 20 to 21 with such keys and
-    fractional values; with it both read 0. (Keys below -2^32 still read 53 to 54 with it: that is cause 3.)
+    fractional values; with it both read 0. (Keys below -2^32 still read 54 with it in `review-r1/r1.log` and 53 to 54
+    in `review-r1/r3.log`: that is cause 3.)
   - Cause 3: two research builds that differ only in a unary `+` on the copied key, in both hash functions (5 runs,
     `review-r1/r3.log`, keys below -2^32). Without it `get` reads 11 to 12 on d8 and 15 to 16 on Node; with it 0 on
     both.
@@ -243,9 +266,10 @@ and `decisions/`; they are not copied here.
   values). With default flags the same loops read 0 (1 in single windows), with the exceptions below. So for
   a loop that runs long it is a warm-up cost; how long real programs stay in Maglev code was not measured. The six
   other classes of B3 (`RingDeque`, `MonoDeque`, `MinStack`, `RingLog`, `SparseTable`, `Reservoir`) allocate in Maglev
-  code on Node too when they hand back fractional values. Two of those loops read 0 with default flags: `SparseTable`
-  query + at on one table (30 to 31 on Node, 11 to 12 on d8) and `sum += r.get(i)` on `Reservoir` (15 to 16 on Node, 0
-  on d8); 5 runs each, `sweep.log`. They were not run on diag/D.
+  code on Node too when they hand back fractional values. Three of those loops read 0 with default flags: `SparseTable`
+  query + at on one table (30 to 31 on Node, 11 to 12 on d8), `sum += r.get(i)` on `Reservoir` (15 to 16 on Node, 0
+  on d8; 5 runs each, `sweep.log`; neither was run on diag/D) and the size-checked `popFront` of B3 (15 on
+  Node, 0 on d8; 5 runs, `r8.log`).
 - **Root cause:** in part known. Three code shapes, shown by a diagnostic build (diag/D) that changes only them. It is
   not a fix: it breaks ids of 2^31 and up.
   1. A list cursor kept as uint32 that ends at 0xFFFFFFFF: `TimerWheel`, `HierarchicalTimerWheel`, `BucketQueue`,
@@ -355,3 +379,16 @@ and `decisions/`; they are not copied here.
   B1, case 3.
 - **Law:** a zero-GC probe needs a control that reads above zero before any of its numbers count.
 - **Reopen only with:** not applicable; this is a rule for probes.
+
+### D3. A baseline that never reached the measured state
+
+- **What happened:** a before / after probe of `RandomSet.sample` at drawn indexes >= 2^31 reported published 047d36ab at
+  0. A maintainer ruling was made on that figure.
+- **Root cause:** the injected start words were built for the new multiplier, so on 047d36ab none of the draws reached an
+  index >= 2^31. The probe did not say so.
+- **Evidence:** `.handoff/review/SAMPLER-B1b2/rev/run2.out` (2026-12-23, node v26.8.2): with those words 047d36ab reaches
+  0 of 4096; with each build's own multiplier it reads 244 to 245 minor GCs per 2e6 calls, default flags, 5 runs.
+  Spec addendum A11 in `.handoff/SPEC-sampler-1140.md`.
+- **Law:** 8. A before / after probe prints, for each build, how many calls reached the state. 0 hits = no verdict.
+- **Gate:** none; this is a rule for probes.
+- **Reopen only with:** not applicable.

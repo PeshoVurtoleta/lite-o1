@@ -563,10 +563,10 @@
                         The <code>lite</code> path runs a Dijkstra wavefront off the real
                         <code>BucketQueue</code> (Dial's monotone dial) and answers O(1)
                         "hardest terrain" from an immutable <code>SparseTable</code> with 0
-                        alloc/frame. The casino also runs an <code>AliasTable</code> (Vose) drawing
+                        alloc/frame. The casino also runs an <code>AliasTable</code> (alias method) drawing
                         a WEIGHTED loot outcome in worst-case O(1) -- the complement to
                         <code>RandomSet</code>'s UNIFORM chip draw; its histogram converges to the
-                        target weights. A <code>Reservoir</code> (Vitter R) draws a uniform sample
+                        target weights. A <code>Reservoir</code> (Algorithm R) draws a uniform sample
                         of a fast UNBOUNDED stream in FIXED memory k, and a <code>RankSelect</code> +
                         <code>EliasFano</code> succinct index answers rank/select/access (O(1) rank, bounded O(log n) select) over a
                         FROZEN bitvector. The <code>naive</code> path <code>new</code>s one object per
@@ -1520,8 +1520,8 @@
     // the library's own guard) -- zero allocation per frame.
     // ==================================================================================
     const spWorld = createSampleWorld(0x51ed270b); // frozen terrain + frontier + casino, built once
-    const spAliasWorld = createAliasWorld(0x51ed270b); // WEIGHTED-draw loot table (Vose), built once
-    const spRsvWorld = createReservoirWorld(RSV_K, 0x51ed270b); // STREAMING uniform sample (Vitter R), fixed memory k
+    const spAliasWorld = createAliasWorld(0x51ed270b); // WEIGHTED-draw loot table (alias method), built once
+    const spRsvWorld = createReservoirWorld(RSV_K, 0x51ed270b); // STREAMING uniform sample (Algorithm R), fixed memory k
     const spScWorld = createSuccinctWorld(0x51ed270b); // RankSelect + EliasFano over a FROZEN bitvector, built once
     let naiveSp = false;
     let spRelaxBudget = SP_RELAX_BUDGET;
@@ -1536,8 +1536,8 @@
     const SP_TERRAIN_TITLE = 'weighted terrain  -  BucketQueue Dijkstra wavefront   (accent = settled, amber = frontier)';
     const SP_BUCKET_TITLE = 'BucketQueue dials  -  monotone cursor never rewinds (buckets light as the frontier advances)';
     const SP_CASINO_TITLE = 'RandomSet chips  -  FreqO1 LFU heat   (bright = most-visited, ring = LFU victim)';
-    const SP_ALIAS_TITLE = 'AliasTable  -  WEIGHTED draw (Vose, O(1)) vs UNIFORM chips   (bar = empirical, cyan = weightOf target)';
-    const SP_RSV_TITLE = 'Reservoir  -  uniform stream sample (Vitter R)';
+    const SP_ALIAS_TITLE = 'AliasTable  -  WEIGHTED draw (alias method, O(1)) vs UNIFORM chips   (bar = empirical, cyan = weightOf target)';
+    const SP_RSV_TITLE = 'Reservoir  -  uniform stream sample (Algorithm R)';
     const SP_SC_TITLE = 'RankSelect + EliasFano  -  succinct index';
 
     const spCanvas = $('sp-canvas');

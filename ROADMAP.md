@@ -11,7 +11,7 @@ audits that REOPENED the post-1.0 queue.
 CuckooMap 1.2.0, SparseTable/StaticRMQ 1.3.0), and that backlog is exhausted.
 The 2026-09-22 research audit -- run against the whole `@zakkster` O-notation
 shelf -- found exactly two canonical, zero-GC, zero-overlap O(1) structures the
-roster still lacks: a multi-word dense **BitSet** and a Vose **AliasTable**. Both
+roster still lacks: a multi-word dense **BitSet** and a Walker / Vose **AliasTable**. Both
 were vetted against every sibling package (section 1); neither duplicates a niche
 another package owns. This roadmap turns those two RESEARCH.md rows into two full
 pipeline sessions.
@@ -25,12 +25,12 @@ verbatim from RESEARCH.md so they are not a surprise at planning time.
 | Session | Member | Version | Bound | State |
 | --- | --- | --- | --- | --- |
 | **M14** | **BitSet** (multi-word dense bitset) | 1.4.0 | O(1) worst-case per-bit; O(1) firstSet/nextSet via summary; bulk ops O(words) disclosed | SHIPPED |
-| **M15** | **AliasTable** (Vose weighted sampling) | 1.5.0 | O(1) worst-case sample (after O(n) build) | SHIPPED |
+| **M15** | **AliasTable** (weighted sampling: Walker's alias method, Vose's O(n) build) | 1.5.0 | O(1) worst-case sample (after O(n) build) | SHIPPED |
 | **M16** | **CoarseTimerWheel** (near-unbounded approximate wheel) | 1.6.0 | O(1) worst-case, no cascade/no spike; approximate fire time < 8/62 (~12.9%) disclosed | SHIPPED (ADR 0022) |
 | **M17** | **WindowFold / DABA-Lite** (general sliding-window aggregation) | 1.7.0 | O(1) worst-case push/evict/query (DABA-Lite) | SHIPPED (ADR 0023) |
 | **M18** | **RankSelect bitvector** (cs-poppy class) | 1.8.0 | O(1) worst-case rank + O(1) select (after O(n) build) (select bound: see 1.11.2 note) | SHIPPED (ADR 0024) |
 | **M19** | **EliasFano** (succinct monotone-sequence codec) | 1.9.0 | O(1) worst-case access (select bound: see 1.11.2 note) + data-dependent O(1)-typical/O(log n)-worst nextGEQ, ~2+log2(U/n) bits/elem, on the M18 rank/select layer | SHIPPED (ADR 0025; HOME resolved = lite-o1, lite-loglogn is DYNAMIC so it does not fit a static codec) |
-| **M20** | **Reservoir** (Algorithm R streaming sampler) | 1.10.0 | exact uniform k-sample from an UNBOUNDED stream, worst-case O(1)/item | SHIPPED (ADR 0026; Algorithm R -- per-item worst-case O(1); L rejected as data-dependent; add()/get(), no sample(); clear() vs reset()) |
+| **M20** | **Reservoir** (Algorithm R streaming sampler) | 1.10.0 | uniform k-sample from an UNBOUNDED stream, worst-case O(1)/item | SHIPPED (ADR 0026; Algorithm R -- per-item worst-case O(1); L rejected as data-dependent; add()/get(), no sample(); clear() vs reset()) |
 | **M21** | **WindowFoldUint32** (bitwise/masking window engine) | 1.11.0 | bitwise OR/AND/XOR sliding-window folds over Uint32 masks; DABA-Lite core | SHIPPED (ADR 0027; renamed from WindowFoldInt32 -> Uint32 lane; strict uint32 fail-closed, never coerced; CLOSES lite-o1 at 21) |
 
 M14 is the 14th member, M15 the 15th. Suggested order (RESEARCH.md): **BitSet
@@ -157,7 +157,7 @@ it with the user, then records it.
   refs, no GC roots).
 - **PRNG: instance-local, deterministic** (mulberry32 / splitmix idiom), a `seed`
   arg with a fixed default, and `clear()` resets to the seed -- the seed
-  discipline a seeded structure uses for reproducibility.
+  discipline a seeded structure uses for reproducibility. [superseded 1.14.0: see ADR 0020 amendment]
 - **Guards, typeof FIRST:** weights finite and `>= 0`, at least one strictly
   positive. Thrown before any table is built.
 - **Cohort: WORST-CASE sample -> NO max-single-op line.** The O(n) build is the
@@ -428,7 +428,7 @@ DONE WHEN
 ```
 
 ===============================================================================
-# M15 -- lite-o1 v1.5.0 -- AliasTable (Vose weighted sampling)
+# M15 -- lite-o1 v1.5.0 -- AliasTable (weighted sampling: Walker's alias method, Vose's O(n) build)
 ===============================================================================
 
 ```markdown
@@ -452,7 +452,7 @@ blocks: []
 
 PURPOSE
   RandomSet draws UNIFORMLY at random in O(1). Nothing in the suite draws by
-  WEIGHT. Vose's alias method is the answer: an O(n) build produces two flat
+  WEIGHT. Walker's alias method with Vose's O(n) build is the answer: an O(n) build produces two flat
   typed arrays (`_prob` Float64, `_alias` Uint32), after which each sample is one
   PRNG draw + one compare + one read -- worst-case O(1), independent of n and of
   the weight distribution. Loot tables, weighted load-balancing, Monte-Carlo,
@@ -474,7 +474,7 @@ SETTLE FIRST (write decisions/0020-aliastable.md BEFORE coding)
   - PRNG is instance-local and deterministic (mulberry32 / splitmix idiom), a
     `seed` arg with a fixed default; clear() resets the generator to the seed.
     Record the exact PRNG and why (reproducibility, zero-alloc, no Math.random
-    global-state coupling).
+    global-state coupling). [superseded 1.14.0: see ADR 0020 amendment]
   - Guards, typeof FIRST: every weight a finite number >= 0, at least one > 0.
 
 TASKS
@@ -482,7 +482,7 @@ TASKS
     weights (a numeric array / TypedArray) and an optional seed; validate every
     weight (typeof 'number' && finite && >= 0, typeof guarded FIRST so a Symbol/
     BigInt never coerces), require at least one positive, THEN build.
-  - Build (Vose): normalize weights to n*p_i, partition into small (<1) and large
+  - Build (Vose; the alias method is Walker's): normalize weights to n*p_i, partition into small (<1) and large
     (>=1) worklists over PRE-ALLOCATED index scratch (no per-step allocation),
     fill `_prob` (Float64Array(n)) and `_alias` (Uint32Array(n)). O(n), run ONCE
     at construction, EXCLUDED from the timed sample op. COPY the caller's weights
@@ -768,7 +768,7 @@ in `RESEARCH.md` section 4, "Deferred candidates beyond M18".
 | # | Member | Ver | One-line | Depends on | SETTLE FIRST |
 |---|--------|-----|----------|------------|--------------|
 | **M19** | **EliasFano** (succinct monotone-sequence codec) | 1.9.0 | O(1) worst-case access (select bound: see 1.11.2 note) + data-dependent O(1)-typical/O(log n)-worst nextGEQ, ~2 + log2(U/n) bits/elem, on the M18 rank/select layer | M18 (RankSelect, shipped) | **SHIPPED (ADR 0025).** HOME RESOLVED = lite-o1: lite-loglogn is a DYNAMIC add/delete predecessor family and does NOT fit a STATIC codec (and does not actually plan EliasFano -- the earlier note was stale). Framing A: access() worst-case O(1) headline + succinct space; nextGEQ() shipped and labeled DATA-DEPENDENT (O(1) typical / O(log n) worst), the family's first data-dependent op -- NOT a clean expected-O(1). |
-| **M20** | **Reservoir** (Algorithm R) | 1.10.0 | exact uniform k-sample from an UNBOUNDED stream, worst-case O(1)/item; distinct from RandomSet (live set) / AliasTable (static weights) | none | **SHIPPED (ADR 0026).** Algorithm R chosen (per-item worst-case O(1) -- the honesty fit); Algorithm L REJECTED (skip-based EXPECTED cost -- a second data-dependent member). Fixed EXACT k, ONE Float64 store, per-instance NR-LCG seed. Surface: add(v)/get(i)/forEach/iterate + size/seen/capacity/seed + clear() (no reseed) / reset() (reseed); NO sample() (the reservoir IS the sample). 2^53 seen ceiling fails closed. Weighted reservoir (A-Res) OUT of scope. |
+| **M20** | **Reservoir** (Algorithm R) | 1.10.0 | uniform k-sample from an UNBOUNDED stream, worst-case O(1)/item; distinct from RandomSet (live set) / AliasTable (static weights) | none | **SHIPPED (ADR 0026).** Algorithm R chosen (per-item worst-case O(1) -- the honesty fit); Algorithm L REJECTED (skip-based EXPECTED cost -- a second data-dependent member). Fixed EXACT k, ONE Float64 store, per-instance NR-LCG seed. [superseded 1.14.0: see ADR 0026 amendment] Surface: add(v)/get(i)/forEach/iterate + size/seen/capacity/seed + clear() (no reseed) / reset() (reseed); NO sample() (the reservoir IS the sample). 2^53 seen ceiling fails closed. Weighted reservoir (A-Res) OUT of scope. |
 | **M21** | **WindowFoldUint32** (bitwise/masking window engine) | 1.11.0 | bitwise OR/AND/XOR sliding-window folds a Float64 lane cannot honestly carry (ADR 0023 deferral) | M17 (DABA-Lite core, design-parity) | **SHIPPED (ADR 0027).** Branded as the BITWISE/MASKING engine (not a clone) -- register width dictates structure. RENAMED WindowFoldInt32 -> **WindowFoldUint32** (Uint32 lane: masks are unsigned; AND identity 0xFFFFFFFF reads as 4294967295). Op set = the three associative bitwise monoids OR/AND/XOR only (no int MIN/MAX -- WindowFold's Float64 covers numeric). Separate class. Value contract = STRICT fail-closed uint32 (`(mask>>>0)!==mask` throws; NEVER coerced -- silent truncation of a 53-bit int would violate the fail-closed law). Same DABA-Lite worst-case-O(1) core; query = a single ALU op. CLOSES lite-o1 at 21 members. |
 
 **lite-o1 is CLOSED at twenty-one members (2026-09-23).** The M19-M21 closing sequence is complete:

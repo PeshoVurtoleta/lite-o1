@@ -130,7 +130,7 @@ test('A4 / S5 adversarial: PC-labelled binary that is not d8 (silent exit 0) fai
 });
 
 test('A4 / S5 adversarial: forged RESULT ok=true with no window markers fails closed', () => {
-    const { dir, bin } = fakeD8('echo "RESULT ok=true part=pc arm=- checks=0"; exit 0', '{"pointer_compression": true}');
+    const { dir, bin } = fakeD8('echo "RESULT ok=true arm=- checks=0 sink=0"; exit 0', '{"pointer_compression": true}');
     try {
         const r = runLane(bin);
         assert.notEqual(r.code, 0, 'a RESULT line without measured windows passed:\n' + r.stdout + r.stderr);

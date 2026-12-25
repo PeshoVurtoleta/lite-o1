@@ -258,16 +258,18 @@ export class MinStack {
 }
 
 /**
- * A zero-GC O(1) integer set over the universe [0, universe) that ALSO samples a
+ * An O(1) integer set (zero-GC in optimised (TurboFan) code) over [0, universe) that ALSO samples a
  * uniform-random live member in WORST-CASE O(1). It duplicates SparseSet's dense +
  * sparse cross-check substrate (add / has / delete / clear / iterate, same
  * fail-closed + never-throw-query contract), and adds `sample()` (a uniform-random
  * peek) and `removeRandom()` (a uniform-random swap-remove). The RNG is a
- * per-instance Numerical Recipes LCG (`s = (s*1664525 + 1013904223) >>> 0`) mapped
- * to an index by the HIGH bits (`floor(s/2^32 * n)`, never `s % n`); the seed is a
- * positional 3rd ctor arg, so two default-seeded instances produce identical
- * sequences. No rejection sampling (worst-case O(1)); the residual multiply-bias is
- * disclosed, not coded around. `sample()` / `removeRandom()` return `undefined` on
+ * per-instance 32-bit LCG (period 2^32), one advance per draw
+ * (`s = (Math.imul(s, 1812433253) + 1013904223) | 0`), mapped to an index by the HIGH
+ * bits (`floor((s >>> 0) / 2^32 * n)`, never `s % n`); the seed is a positional 3rd ctor
+ * arg, mixed once, so two default-seeded instances produce identical sequences. No
+ * rejection sampling (worst-case O(1)); the relative bias between two members is at most
+ * `1 / floor(2^32 / n)` (disclosed, not coded around). With more than 2^31 members
+ * `sample()` can allocate (1.13.3 does too). `sample()` / `removeRandom()` return `undefined` on
  * an empty set and never throw.
  */
 export class RandomSet {
@@ -842,17 +844,22 @@ export class BitSet {
 }
 
 /**
- * AliasTable -- a zero-GC, WORST-CASE O(1) STATIC Vose weighted sampler; the complement to
+ * AliasTable -- a zero-GC (in optimised (TurboFan) code), WORST-CASE O(1) STATIC alias-method
+ * weighted sampler (Walker's alias method with Vose's O(n) build); the complement to
  * RandomSet (which draws uniformly) and the suite's second static build-once / immutable member.
  * Build a table from a fixed weight vector ONCE (an O(n) precompute), then `sample()` draws an
- * outcome index in [0, n) by WEIGHT in worst-case O(1): two per-instance LCG advances + one
- * Float64 compare + one Uint32 read, independent of n and of the weight distribution. The O(n)
+ * outcome index in [0, n) by WEIGHT in worst-case O(1): one per-instance LCG advance + one
+ * multiply + one Float64 compare + one Uint32 read, independent of n and of the weight
+ * distribution. The O(n)
  * BUILD and the 2n Float64/Uint32 SPACE are a DISCLOSED co-headline paid once at construction,
  * EXCLUDED from the per-op claim. The caller's weights are COPIED into an owned Float64Array, so
- * a later mutation cannot invalidate a built table. The PRNG is a per-instance Numerical Recipes
- * LCG mapped to a column by the HIGH bits (`floor(s/2^32 * n)`, never `s % n`); the seed is a 2nd
- * ctor arg with a fixed default, and `clear()` resets the generator to the seed (the table is
- * immutable -- nothing else to reset). Build-once, sample-only: NO mutators, NO reweight path
+ * a later mutation cannot invalidate a built table. The PRNG is a per-instance 32-bit LCG
+ * (period 2^32) mapped to a column by the HIGH bits (`floor((s >>> 0) / 2^32 * n)`, never
+ * `s % n`); the accept test uses the same word times 0x9E3779B1. The seed is a 2nd ctor arg
+ * with a fixed default, mixed once, and `clear()` replays the stream (the table is immutable --
+ * nothing else to reset). Worst accept-share error over any column and threshold: about 0.090%
+ * at 2^20 outcomes, about 4.2% at 2^26 (computed once, not gated); see README.
+ * Build-once, sample-only: NO mutators, NO reweight path
  * (a reweight is an O(n) rebuild, disclosed future work). Fail closed at construction (a non-array
  * / empty / bad-length weights, a non-numeric / NaN / +/-Infinity / negative weight, or an
  * all-zero vector throws [lite-o1]); queries never throw (sample() returns only an index in
@@ -875,7 +882,7 @@ export class AliasTable {
     /** Number of outcomes; sample() returns an index in [0, size). */
     readonly size: number;
 
-    /** The RNG seed clear() resets to (uint32). */
+    /** The caller's seed as uint32 (not the mixed word); clear() replays its stream. */
     readonly seed: number;
 
     /** Draw an outcome index in [0, size) by weight. Worst-case O(1). Never throws. */
@@ -1095,16 +1102,19 @@ export class EliasFano {
 }
 
 /**
- * Reservoir -- a zero-GC, WORST-CASE O(1)-per-item exact uniform k-sampling reservoir over an
- * unbounded stream (Vitter's Algorithm R). Keep a uniform random sample of `capacity` (k) items
+ * Reservoir -- a zero-GC (in optimised (TurboFan) code), WORST-CASE O(1)-per-item uniform
+ * k-sampling reservoir over an unbounded stream (Algorithm R, Alan Waterman, described by
+ * Vitter 1985). Keep a uniform random sample of `capacity` (k) items
  * drawn from a stream of unknown, unbounded length in FIXED memory: `add(v)` stores the first k
  * items, then for the i-th item retains it with probability k/i by overwriting a uniformly chosen
- * slot -- one per-instance NR-LCG advance + one compare + one conditional store, so it never
+ * slot -- one per-instance xoroshiro64* step (two when the item can be kept) + one compare +
+ * one conditional store, so it never
  * allocates and prints NO max-single-op line. The streaming uniform sampler complementing RandomSet
  * (uniform from a MATERIALIZED set) and AliasTable (STATIC WEIGHTED). The reservoir IS the sample:
- * read it with get / forEach / iterate (there is no separate sample()). The residual multiply-bias
- * (<= n / 2^32) is disclosed; sampling is statistical, not cryptographic. Fails closed at the 2^53
- * seen-count ceiling and on a non-clean value.
+ * read it with get / forEach / iterate (there is no separate sample()). The residual bias of the
+ * 64-bit draw grows with the stream (up to about 0.0000060% by 2^40 items, about 0.049% near
+ * 2^53) and is disclosed; sampling is statistical, not cryptographic. Fails closed at the 2^53
+ * seen-count ceiling (where the counter stops being exact) and on a non-clean value.
  */
 export class Reservoir {
     /** @param k the reservoir size (sample capacity), an integer in [1, 2^31]. EXACT, not power-of-two rounded. @param seed any integer, coerced to uint32 (default 0x9e3779b1), per-instance. Throws [lite-o1] (before any alloc) on a bad k or seed. */
@@ -1131,7 +1141,7 @@ export class Reservoir {
     /** The reservoir size k (sample capacity). O(1). */
     readonly capacity: number;
 
-    /** The uint32 seed reset() restores to. O(1). */
+    /** The caller's seed as uint32 (not the mixed words); reset() replays its stream. O(1). */
     readonly seed: number;
 
     /** Iterate the sampled values (reservoir order), alloc-free. O(size). fn is (value, index, reservoir). */

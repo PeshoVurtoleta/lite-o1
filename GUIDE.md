@@ -127,13 +127,13 @@ One row per member; pick by the left column, confirm with the discriminator.
 | an exact key -> number MAP over sparse / large INTEGER keys   | CuckooMap              | amortized*  | bucketized cuckoo, <= 8-slot probe; *lookup wc, set amortized (re-seed spike) |
 | the MIN or MAX over an ARBITRARY range of a FIXED numeric array | SparseTable            | worst-case  | STATIC build-once immutable range-min/max; O(1) query, O(n log n) build co-headline |
 | a DENSE bit/flag/dirty mask over MANY bits (N >> 32)         | BitSet                 | worst-case  | fixed multi-word bitset; O(1) test/set/unset/toggle + O(1) firstSet/nextSet via a popcount summary; O(words) bulk set-algebra |
-| a random outcome drawn by WEIGHT from a FIXED distribution   | AliasTable             | worst-case  | STATIC build-once Vose alias method; O(1) weighted sample() after an O(n) build co-headline; the weighted complement to RandomSet |
+| a random outcome drawn by WEIGHT from a FIXED distribution   | AliasTable             | worst-case  | STATIC build-once alias method (Walker, Vose's O(n) build); O(1) weighted sample() after an O(n) build co-headline; the weighted complement to RandomSet |
 | timers over a NEAR-UNBOUNDED horizon, hard per-tick budget, approximate fire OK | CoarseTimerWheel  | worst-case  | Linux-4.8 NON-cascading coarse-bucket wheel; O(1) schedule/cancel/advance/drainDue, NO spike; APPROXIMATE bounded-late fire (< 8/62 ~= 12.9%, L0 exact) is the co-headline |
 | the SUM/MIN/MAX/PRODUCT aggregate of a SLIDING WINDOW, hard per-op budget | WindowFold             | worst-case  | GENERAL FIFO monoid aggregator (DABA-Lite); O(1) push/evict/query (<= 2 combines), NO flip spike; the general complement to MonoDeque's amortized min/max |
 | the bitwise OR/AND/XOR of a SLIDING WINDOW of 32-bit MASKS (flags/permissions) | WindowFoldUint32       | worst-case  | the BITWISE/MASKING window engine; DABA-Lite over TWO Uint32 lanes, O(1) push/evict/query (single ALU \|/&/^), NO flip spike; a Float64 lane can't honestly carry 32-bit ops so it is a separate typed member; strict uint32 (fail closed, never coerced) |
 | rank1(i) / select1(k) over a FIXED bitvector (succinct positional index)     | RankSelect             | wc rank/access, bounded select | STATIC build-once cs-poppy directory; O(1) rank/access, bounded O(log(nbits/2048)) select (hybrid linear/binary L1 search, <= 14 binary iterations at 2^25) over a frozen bitvector, ~3-6% index co-headline; the positional index BitSet stops short of |
 | the i-th value / successor of a SORTED integer set in near-optimal space     | EliasFano              | data-dep access / nextGEQ | STATIC build-once succinct codec (~2+log2(U/n) bits/elem) on a composed RankSelect; access and nextGEQ O(1) typical / O(log n) worst; the compressed-monotone-sequence primitive |
-| a UNIFORM sample of k items from an UNBOUNDED stream, in FIXED memory        | Reservoir              | worst-case  | Vitter's Algorithm R; O(1)/item add keeps a uniform k-sample without storing the stream; the streaming complement to RandomSet (materialized) and AliasTable (weighted) |
+| a UNIFORM sample of k items from an UNBOUNDED stream, in FIXED memory        | Reservoir              | worst-case  | Algorithm R; O(1)/item add keeps a uniform k-sample without storing the stream; the streaming complement to RandomSet (materialized) and AliasTable (weighted) |
 
 ---
 
@@ -327,7 +327,7 @@ line: push is worst-case O(1), so there is no amortized pop-storm to expose.
 Integer set over a known, bounded `[0, universe)` -- SparseSet's exact dense +
 sparse substrate -- that ALSO samples a uniform-random live member in WORST-CASE
 O(1). `sample()` peeks one, `removeRandom()` removes one. A per-instance seeded
-Numerical Recipes LCG drives the pick (positional 3rd ctor arg).
+32-bit LCG (period 2^32) drives the pick (positional 3rd ctor arg).
 
 **Reach for it when:**
 
@@ -339,19 +339,21 @@ Numerical Recipes LCG drives the pick (positional 3rd ctor arg).
   dense iteration) on the SAME structure -- RandomSet is a strict superset.
 - You need REPRODUCIBLE randomness: a per-instance seed makes the sequence a pure
   function of (seed, op order), so a failing run replays.
-- You need zero per-op allocation and a HARD per-op budget (sample / removeRandom
+- You need zero per-op allocation (in optimised (TurboFan) code; with more than 2^31 members
+  `sample()` can allocate, as in 1.13.3) and a HARD per-op budget (sample / removeRandom
   are worst-case O(1) -- no rejection loop, no run).
 
 **Avoid it when:**
 
 - You need cryptographic uniformity: the pick uses the LCG's HIGH bits (not
-  `s % n`) with NO rejection sampling, so a residual multiply-bias `<= n / 2^32`
-  remains (negligible but disclosed). Draw from `crypto` and index the dense array
-  directly for adversarial use.
+  `s % n`) with NO rejection sampling, so the relative bias between two members is up to
+  `1 / floor(2^32 / n)` (about 0.023% at 1e6 members, about 1.6% just under 2^26; disclosed).
+  Draw from `crypto` and index the dense array directly for adversarial use.
 - Keys are strings, objects, or sparse integers over a huge / unbounded domain --
   the `sparse` array is universe-sized; the same SparseSet caveat applies.
 - You want two independent instances to differ by default -- two DEFAULT-seeded
-  RandomSets produce IDENTICAL sequences; pass distinct seeds to decorrelate.
+  RandomSets produce IDENTICAL sequences; give each its own seed (a counter is fine, every
+  seed is mixed once; `Date.now()` alone repeats within one millisecond).
 - You need weighted (non-uniform) sampling -- RandomSet is uniform-only.
 
 **Measure it:** `npm run witness` -- RandomSet `sample()` flatness `>= 0.70` across
@@ -739,13 +741,14 @@ cohort; the O(words) bulk ops are the honest co-headline).
 
 ### AliasTable (v1.5.0)
 
-Static build-once Vose weighted sampler: build a table from a fixed weight vector ONCE (an
+Static build-once alias-method weighted sampler (Walker's alias method with Vose's
+O(n) build): build a table from a fixed weight vector ONCE (an
 O(n) precompute over two flat typed arrays `_prob` Float64 + `_alias` Uint32, plus an owned
 `_w` weight copy), then `sample()` draws an outcome index in `[0, n)` by WEIGHT in worst-case
-O(1) (two per-instance LCG advances + one Float64 compare + one Uint32 read, independent of n
-and of the weight distribution). The WEIGHTED complement to RandomSet's UNIFORM draw, and the
+O(1) (one per-instance LCG advance + one multiply + one Float64 compare + one Uint32 read,
+independent of n and of the weight distribution). The WEIGHTED complement to RandomSet's UNIFORM draw, and the
 suite's SECOND static build-once / immutable member (after SparseTable). `weightOf(i)` reads
-the original weight; `clear()` resets the seeded PRNG for reproducibility.
+the original weight; `clear()` resets the seeded PRNG, replaying the stream.
 
 **Reach for it when:**
 
@@ -763,6 +766,8 @@ the original weight; `clear()` resets the seeded PRNG for reproducibility.
   over cumulative weights if updates dominate.
 - You want UNIFORM sampling from a live membership set (add / remove members and sample) --
   that is RandomSet (`sample` / `removeRandom`), not a static weighted table.
+- The table has many millions of outcomes and small accept probabilities matter -- read the
+  accept-error figures in the README first.
 - You need the drawn PAYLOAD, not an index -- `sample()` returns an outcome index in `[0, n)`;
   keep payloads in a parallel column keyed by the index (the zero-GC discipline).
 

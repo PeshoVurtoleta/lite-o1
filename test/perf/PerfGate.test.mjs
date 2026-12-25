@@ -1621,9 +1621,9 @@ const bsOrBulk = {
 };
 
 // ===========================================================================
-// AliasTable scenarios -- a STATIC build-once Vose table over three immutable typed arrays
+// AliasTable scenarios -- a STATIC build-once alias table (Walker; Vose's build) over three immutable typed arrays
 // (_prob Float64 + _alias Uint32 + _w Float64 owned weight copy). sample() is WORST-CASE O(1)
-// zero-alloc (two LCG advances + one compare + one read). The O(n) BUILD is done in setup()
+// zero-alloc (one LCG advance + one multiply + one compare + one read). The O(n) BUILD is done in setup()
 // (OUTSIDE the measured window) -- the disclosed co-headline. Static / immutable: the single
 // reused table is re-sampled, never rebuilt (clear() only resets the PRNG).
 // ===========================================================================
@@ -1647,8 +1647,8 @@ function atFill() {
 }
 
 /**
- * sample: a prebuilt table; every op one weighted draw (the worst-case-O(1) hot body -- two LCG
- * advances + one Float64 compare + one Uint32 read, independent of n), int32-wrapped acc so the
+ * sample: a prebuilt table; every op one weighted draw (the worst-case-O(1) hot body -- one LCG
+ * advance + one multiply + one Float64 compare + one Uint32 read, independent of n), int32-wrapped acc so the
  * returned index is never dead-code-eliminated / promoted to a heap double.
  */
 const atSample = {
@@ -2105,8 +2105,8 @@ const efForEachDrain = {
 };
 
 // ===========================================================================
-// Reservoir scenarios -- a fixed-k uniform-sampling reservoir (Vitter's Algorithm R) over ONE
-// backing Float64Array of k slots. add(v) is WORST-CASE O(1) (one NR-LCG advance + one compare + a
+// Reservoir scenarios -- a fixed-k uniform-sampling reservoir (Algorithm R, Waterman) over ONE
+// backing Float64Array of k slots. add(v) is WORST-CASE O(1) (one or two xoroshiro64* steps + one compare + a
 // probability-k/i conditional store); get(i) is O(1). The store is fixed at construction, so the
 // `grows` counter (its ArrayBuffer byte length) must show a 0 delta across the window.
 // ===========================================================================

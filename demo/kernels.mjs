@@ -1183,9 +1183,9 @@ export function naiveSampleStep(state, world) {
 
 // ---- AliasTable world (Scene-04 casino fourth wall: WEIGHTED draw vs RandomSet's UNIFORM draw) ----
 // The contrast beat (DEMO.md section 3): RandomSet.sample() draws a live member UNIFORMLY in O(1)
-// (every chip equally likely). AliasTable is the WEIGHTED complement (Vose alias method): a loot /
-// drop table where outcomes have DIFFERENT weights, drawn in WORST-CASE O(1) -- two per-instance LCG
-// advances + one Float64 compare + one Uint32 read, independent of n and of the weight spread. The
+// (every chip equally likely). AliasTable is the WEIGHTED complement (alias method): a loot /
+// drop table where outcomes have DIFFERENT weights, drawn in WORST-CASE O(1) -- one per-instance LCG
+// advance + one multiply + one Float64 compare + one Uint32 read, independent of n and of the weight spread. The
 // O(n) BUILD is the disclosed one-time co-headline (paid once at construction, not per draw). The
 // per-instance seed makes the sequence REPLAYABLE (clear() resets the PRNG). The empirical draw
 // histogram converges to the input weights (weightOf(i)). The naive foil below rebuilds an O(n)
@@ -1230,7 +1230,7 @@ export function createAliasWorld(seed) {
 
 /**
  * One full lite-path frame of the Scene-04 AliasTable beat: draw AT_DRAWS weighted outcomes off the
- * REAL AliasTable (each WORST-CASE O(1) -- two LCG advances + one compare + one read) and fold each
+ * REAL AliasTable (each WORST-CASE O(1) -- one LCG advance + one multiply + one compare + one read) and fold each
  * into the reused tally histogram. Every produced value lands in the world's preallocated typed
  * arrays (tally + out), so the frame allocates ZERO bytes after warmup -- Demo.test.mjs gates it at
  * 0 B/op with maxMinor:0. The tally is a Float64Array (exact integer counts up to 2^53, so a long
@@ -1252,7 +1252,7 @@ export function frameAliasWorld(world) {
 }
 
 /**
- * The Scene-04 AliasTable naive foil: the O(n) cumulative-scan weighted sampler the Vose alias method
+ * The Scene-04 AliasTable naive foil: the O(n) cumulative-scan weighted sampler the alias method
  * makes needless. Allocates a FRESH outcomes-sized cumulative array every draw and linear-scans it for
  * the picked bucket -- the exact O(n) build+scan sample() refuses -- and bumps the owned allocation
  * counter by the outcome count (a REAL per-outcome cost that CLIMBS with n, unlike sample()'s flat
@@ -1405,9 +1405,10 @@ export function naiveWindowU32Refold(state, world) {
 // ---- Reservoir world (Scene-04 sampling: STREAMING uniform sample over an UNBOUNDED stream) ----
 // The third sampling contrast in the casino (DEMO.md section 3): RandomSet.sample() draws uniformly from a
 // MATERIALIZED set (every member retained), AliasTable draws from a STATIC WEIGHTED vector (build-once), and
-// Reservoir (Vitter's Algorithm R) draws uniformly from an UNBOUNDED stream in FIXED memory k -- it STORES
-// NOTHING BUT THE SAMPLE. add() is WORST-CASE O(1) (one LCG advance + one compare + one conditional store),
-// 0 B/op, independent of the number of items seen. The naive foil BUFFERS the whole stream just to sample it
+// Reservoir (Algorithm R) draws uniformly from an UNBOUNDED stream in FIXED memory k -- it STORES
+// NOTHING BUT THE SAMPLE. add() is WORST-CASE O(1) (one or two generator steps + one compare + one store),
+// 0 B/op in optimised (TurboFan) code, independent of the number of items seen. The naive foil BUFFERS
+// the whole stream just to sample it
 // (one allocation per streamed item) -- the exact memory the reservoir refuses; its cost CLIMBS with the
 // STREAM LENGTH (frames), while the reservoir's memory stays pinned at k. This is the ONLY new sampling code
 // allowed to allocate.
@@ -1439,7 +1440,7 @@ export function createReservoirWorld(k, seed) {
 
 /**
  * One full lite-path frame of the Scene-04 Reservoir: feed RSV_RATE fresh stream items into the REAL
- * Reservoir (each add() WORST-CASE O(1), 0 B/op -- fill-phase verbatim store or one LCG-drawn retention),
+ * Reservoir (each add() WORST-CASE O(1), 0 B/op in optimised (TurboFan) code -- fill-phase store or a drawn retention),
  * then read seen + the last item into reused Float64 slots. The reservoir holds a uniform sample of
  * min(seen, k) items in FIXED memory; the stream itself is never stored. ZERO bytes/op after warmup --
  * Demo.test.mjs gates it at 0 B/op with maxMinor:0.

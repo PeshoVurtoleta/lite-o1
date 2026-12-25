@@ -22,7 +22,7 @@
  *
  * Fail closed: spawn error, signal, timeout, non-zero exit, a missing / duplicate / unknown lane, a count that is not an
  * integer, a wrong answer count, a wrong `_evict` count, a whole-number value in the evict lane, a wrong build or a
- * missing DONE line fails every test here.
+ * missing DONE line fails every test here that reads the child.
  * Build under test: env LITE_O1_CUCKOO_BUILD=<path to an O1.js>, else ../O1.js.
  */
 import assert from 'node:assert/strict';

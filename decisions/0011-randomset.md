@@ -114,3 +114,37 @@ capacity throws `[lite-o1]`.
   parallel SoA column or `@zakkster/lite-arena`.
 - Uniformity is a STATISTICAL, not cryptographic, guarantee (the disclosed residual
   multiply-bias). Draw from `crypto` for adversarial use.
+
+## Amendment 2026-12-25, for 1.14.0: new generator step and mixed seeds
+
+The text above stays as history. This amendment replaces what it says about the generator, about seeds and about the
+size of the index bias ("1 part in ~4.3 billion" and "utterly negligible" are wrong: see Known limits).
+
+**What was wrong.** The generator was `s = (s * 1664525 + 1013904223) >>> 0`, the Numerical Recipes pair. Consecutive
+draws were strongly correlated. Neighbouring seeds gave nearly the same first draw. With one seed and one
+size, RandomSet and AliasTable picked the same first index, and each later AliasTable column was every second RandomSet
+draw. The period was already 2^32, so the change gains no period.
+
+**What is used now.** One advance per draw, `s = (Math.imul(s, 1812433253) + 1013904223) | 0`, a 32-bit LCG (period
+2^32). The state is an int32. The index is `floor((s >>> 0) / 2^32 * n)` (the code truncates with `>>> 0`), from the
+high bits, never `s % n`. The constructor mixes the seed once: fmix32, the MurmurHash3 finalizer by Austin Appleby, of
+the seed XOR a constant of this class. So a counter is a fine seed source: seeds q and q + 1 give unrelated streams,
+and the same seed in another class gives an unrelated stream. Two RandomSets with the same seed still give identical
+sequences. `Date.now()` alone repeats within one millisecond. Use `crypto.getRandomValues` for a seed nobody can guess;
+the generator stays statistical, not cryptographic. `clear()` continues the stream. Seeded sequences differ from
+1.13.x; pin `~1.13` to keep the old ones.
+
+**Known limits.**
+
+- Index bias, between two members: the relative bias is at most 1 / floor(2^32 / n). That is about 0.023% at 1e6
+  members and about 1.6% just under 2^26. It is 0 when n divides 2^32. By the formula it is 100% (one member twice as
+  likely as another) for every n from 2^31 + 1 to 2^32 - 1, and 0 again at the 2^32 cap.
+- Pairs of draws: in a large set (from about 65,536 members up) only some members can follow a given one, at most about
+  2^32 / n of them. After a given member, take the worst error (absolute probability), over every member and every cut
+  point, of the chance that the next draw's 32-bit word falls below the cut. It is about 0.089% at 2^20 members and
+  about 0.35% at 2^22. This is not the chance of one particular next member.
+- With more than 2^31 members `sample()` can allocate (1.13.3 does too).
+
+**References.** The multiply index map, and rejection sampling as the unbiased alternative that is not used here:
+D. Lemire, "Fast Random Integer Generation in an Interval", ACM TOMACS 29(1), 2019, doi 10.1145/3230636, arXiv
+1805.10941. The interval map was not the defect. Figures: `test/SamplerDocNumbers.test.js`, or the formula.

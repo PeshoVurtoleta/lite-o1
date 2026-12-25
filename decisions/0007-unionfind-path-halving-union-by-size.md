@@ -126,3 +126,7 @@ guarantee is unchanged, and so is the code.
 - Gate (DETERMINISTIC, `npm test`): `test/UnionFindDepthBound.test.js` -- the binomial build
   reaches depth k exactly at n = 2^k for k = 1..20, every depth sampled under seeded
   random unions stays within floor(log2 n), and a foil without union by size exceeds it.
+
+Reference (added 2026-12-25): R. E. Tarjan, J. van Leeuwen, "Worst-case Analysis of Set Union Algorithms", J. ACM
+31(2), 1984, 245-281, doi 10.1145/62.2160. Cited for the amortized O(alpha(n)) bound with a one-pass find; the
+paper was not read here.

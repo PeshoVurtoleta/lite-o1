@@ -228,7 +228,7 @@ export const RATIONALE = {
     AliasTable: {
         verdict: 'FAIR-ALREADY', strong: NA,
         why: 'the foil is an alloc-free O(n) cumulative-scan sampler that linearly scans a prefix-sum ' +
-            'array for each draw -- the obvious approach before Vose\'s alias method, the honest rival, ' +
+            'array for each draw -- the obvious approach before Walker\'s alias method with Vose\'s build, the honest rival, ' +
             'not a strawman; AliasTable draws by weight in worst-case O(1) after a disclosed O(n) build.',
     },
     CoarseTimerWheel: {
@@ -261,7 +261,7 @@ export const RATIONALE = {
     Reservoir: {
         verdict: 'FAIR-ALREADY', strong: NA,
         why: 'the foil is a growing Array that stores the ENTIRE stream and picks k uniformly at the ' +
-            'end -- the obvious approach before Vitter\'s Algorithm R, honest not a strawman; it pays ' +
+            'end -- the obvious approach before Algorithm R (Waterman), honest not a strawman; it pays ' +
             'O(n) unbounded memory and its per-item push cost curves away as the array grows/relocates, ' +
             'while Reservoir samples in worst-case-O(1) per item over ONE fixed Float64Array of size k.',
     },

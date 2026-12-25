@@ -6,8 +6,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Seeded sequences of `RandomSet`, `AliasTable` and `Reservoir` differ from 1.13.x for the same seed, also when no
+  seed is passed. Pin `~1.13` to keep the old ones. `AliasTable.seed` and `Reservoir.seed` still return the caller's
+  seed (uint32).
+- Each of the three mixes its seed once in the constructor (fmix32 with a constant of its own). `RandomSet` and
+  `AliasTable` advance a 32-bit LCG once per draw with a new multiplier; `Reservoir` uses xoroshiro64* (Blackman and
+  Vigna). No method is added or removed.
+
 ### Fixed
 
+- `AliasTable` and `RandomSet`: consecutive generator words were correlated. In 1.13.3 the worst `AliasTable` accept
+  error (absolute, any column and threshold) is about 15% at 2^20 outcomes (a count on the old multiplier), and about
+  60% at 2^22 and 98% at 2^26 (computed once).
+- `Reservoir`: in a long stream some slots could never be overwritten.
+- All three: seeds q and q + 1 gave mostly the same first draw. With one seed and one size, `RandomSet` and `AliasTable`
+  picked the same first index, and each later `AliasTable` column was every second `RandomSet` draw.
+
+  Counts, 1.13.3 (047d36ab) -> new build, from `.handoff/sampler-1140/h1/` (repository owner only; the new values were
+  logged on d6457164, and the landed build draws the same):
+
+  - worst deviation from an expected 2048 of 4096 words, 533 -> 2: `AliasTable` accepts at accept probability 0.5, and
+    `RandomSet` next draws landing in the lower half (2^20 entries, 256 columns / members checked each);
+  - `Reservoir` with k = 64, slots that a new item could never overwrite: 32 of 64 at 2^33 items seen and 60 of 64 at
+    2^36 -> 0;
+  - equal first draws for seeds q and q + 1: `AliasTable` 0.9612 -> 0.0083, `RandomSet` 0.9612 -> 0.0100, `Reservoir`
+    0.9993 -> 0.4890; `AliasTable(q)` against `RandomSet(q)`: 1.0 -> 0.0083. By pure chance: 0.01 for the 100-entry
+    classes, 0.5 for the `Reservoir` lane.
+
+  `test/SamplerGates.test.js` gates the deviations (<= 8) and the shares of equal first draws (<= 0.02; 0.46 to 0.54) by
+  threshold, and the `Reservoir` slots exactly.
 - `CuckooMap` made heap numbers in optimised code, on Node and on pointer-compressed V8 (the build type Chrome and
   Electron use). Published 1.13.3 has this defect; the fix is in the repository and not released yet. Results were
   correct. Earlier versions were not measured. A large number here is one outside [-2^31, 2^31) on 64-bit Node, or
@@ -27,6 +56,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   minor GCs per window of 1e6, with a box control and a 1.13.3-hash control.
 - New `test/CuckooMapHashQa.test.js`: every edge key (0, -0, the neighbours of 2^31 and 2^32, 2^53 - 1, both signs) is
   moved by an eviction in both directions, then found, updated and deleted, against a `Map` and a BigInt hash model.
+  A forced re-seed keeps -0, infinities and fractions.
 - New `test/D8LaneNatural.test.js`: checks the natural-tier part of the d8 lane with a fake d8.
 - `npm run torture:d8`: the CuckooMap Smi-seed inlined window is replaced by four natural tier-up runs of the new
   `test/d8/cuckoo-nat.mjs` (default flags and inlining off, each with a Smi and a non-Smi seed: delset, rest, neg,
@@ -44,10 +74,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - New `test/BucketQueueDialBound.test.js`: Dial on `BucketQueue` equals a naive Dijkstra, and 0-1 BFS on
   `RingDeque` for weights {0, 1}; with every insert within k of the cursor, an `extractMin` examines at most
   k + 1 buckets, and a path graph reaches k + 1.
-- `npm test`: 1184 / 1184 (was 1153 at 1.13.3).
+- New `test/SamplerGates.test.js`: accept counts, dead `Reservoir` slots, neighbouring seeds, the next draw in the
+  lower half, and the mixed start words, on the landed classes against independent replicas.
+- New `test/SamplerMaglev.test.js`: under `node --no-turbofan`, `RandomSet`, `AliasTable` and `Reservoir` draws make no
+  heap numbers, with a box control and a uint32-state control.
+- New `test/SamplerDocNumbers.test.js`: pins the sampler figures the docs print as gated or as a formula.
+- `test/Reservoir.test.js` and the d8 sampler windows replay the new generators; `test/d8/seeds.mjs` picks seeds by the
+  mixed state word.
+- Torture: 49 lanes (was 46); the three new ones are `Reservoir.add` fill, second word and a seen count of 2^40.
+- Smaller test edits: `BitSet` type and out-of-range assertions, a field-name guard in the WindowFold parity tests, the
+  last `CuckooMap` stamp slot, and wheel throw lanes that fail when a callback error is swallowed.
+- `npm test`: 1250 / 1250 (was 1153 at 1.13.3).
 
 ### Docs
 
+- Samplers: the `AliasTable` accept error is now stated (about 0.090% at 2^20 outcomes and 0.32% at 2^22; about 4.2% at
+  the 2^26 cap, computed, not gated), and the index bias (between two members at most 1 / floor(2^32 / n): about 0.023%
+  at 1e6, about 1.6% just under 2^26).
+- Samplers: seed advice rewritten for mixed seeds. Withdrawn: "exact uniform" for `Reservoir`, and "negligible" for the
+  `RandomSet` index bias (by the formula it is 100% for most sizes above 2^31).
+- Credits and references: Walker's alias method with Vose's O(n) build; Algorithm R by Alan Waterman, described by
+  Vitter (1985); Lemire (interval map), Briggs and Torczon (`SparseSet`), Tarjan and van Leeuwen (`UnionFind`).
+- ADR 0011, 0020 and 0026 carry dated amendments; ADR 0001 and 0007 gain a reference line.
 - UnionFind: a single `find` is worst-case O(log n), at most 31 links (README, llms.txt, GUIDE.md, ADR 0007
   amendment; was "O(depth)"). The amortized alpha(n) guarantee is unchanged.
 - BucketQueue: the Dial scan bound (at most k + 1 buckets per `extractMin` when every insert is within k of the
@@ -67,6 +115,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Known issues
 
+- `RandomSet.sample`: with more than 2^31 members it can allocate (1.13.3 does too).
+- Reading a fractional number back can allocate one number per call (`CuckooMap.get`, `RingDeque.popFront`,
+  `MinStack.pop`, `RingLog.newest`, `SparseTable.query`, `Reservoir.get` were seen to; `LEDGER.md` B3).
 - `CuckooMap`, with the fix above, can still allocate. On both engines:
   - `get` of a value outside the small-integer range (a fraction, a large number, `-0`, an infinity), one number per
     call in the loops measured (`LEDGER.md` B3, cause unknown);

@@ -97,3 +97,47 @@ SparseTable `*_MAX_*` precedent.
   precedent).
 - **Returning the payload instead of an index** -- would force stored object references / GC roots;
   `sample()` returns an index and the caller owns the mapping (zero-GC).
+
+## Amendment 2026-12-25, for 1.14.0: one advance per sample, mixed seeds, accept error stated
+
+The text above stays as history. This amendment replaces decision 3 and what is said about the generator and seeds.
+
+**What was wrong.** `sample()` advanced `s = (s * 1664525 + 1013904223) >>> 0` (the Numerical Recipes pair) twice: one
+word picked the column, the next one accepted. The second word depends strongly on the first, so in large tables a
+column's accept share was far from its probability. The defect was that correlation, not the interval map. Neighbouring
+seeds also gave nearly the same first draw, and the period was 2^31.
+
+**What is used now.** One advance, `s = (Math.imul(s, 1812433253) + 1013904223) | 0`, a 32-bit LCG (period 2^32), int32
+state. The column is `floor((s >>> 0) / 2^32 * n)` (the code truncates with `>>> 0`). The accept word is the same word
+times 0x9E3779B1, `Math.imul(s, 0x9E3779B1) >>> 0`, read as a fraction of 2^32 and compared with `_prob[col]`. So one
+`sample` is one LCG advance, one multiply, one Float64 compare and one Uint32 read. The constructor mixes the seed once
+(fmix32, the MurmurHash3 finalizer by Austin Appleby, of the seed XOR a constant of this class). So a counter is a fine
+seed source: seeds q and q + 1 give unrelated streams, and the same seed in another class gives an unrelated stream.
+Two tables with the same seed still give identical sequences. `Date.now()` alone repeats within one millisecond. Use
+`crypto.getRandomValues` for a seed nobody can guess; the generator stays statistical, not cryptographic. `seed`
+returns the caller's seed as uint32, and `clear()` replays the stream. Seeded sequences differ from 1.13.x; pin `~1.13`
+to keep the old ones.
+
+**Known limits.** The accept word depends on the column word, so a column's accept share is a little off. "Worst error"
+below is the largest gap, over any column and any threshold, between the share of draws that column really accepts and
+its table probability (an absolute gap, in percentage points of that column). The relative figure is for a column whose
+accept probability is 0.01.
+
+| outcomes n | worst error | worst relative error at accept probability 0.01 | columns that never accept there |
+|---|---|---|---|
+| 2^16 | about 0.0075% | not stated | not stated |
+| 2^20 | about 0.090% | about 5.0% | 0% |
+| 2^22 | about 0.32% | about 12% | 0% |
+| 2^26, the cap (computed, not gated) | about 4.2% | about 210% | about 38% |
+
+- For tables of many millions of outcomes, know these figures. The 2^26 row comes from the model of the generator; no
+  table of that size was driven.
+- With n = 2^b equal weights, the lowest bit of the returned index repeats every 2^(33 - b) draws: 8192 at 2^20, 128 at
+  the cap.
+- Column bias, between two columns: the relative bias is at most 1 / floor(2^32 / n). It is about 0.023% at 1e6
+  outcomes, about 1.6% just under 2^26, and 0 when n divides 2^32.
+
+**Credits.** Walker's alias method with Vose's O(n) build. A. J. Walker, "An Efficient Method for Generating Discrete
+Random Variables with General Distributions", ACM TOMS 3(3), 1977, 253-256 (first note 1974). M. D. Vose, "A Linear
+Algorithm for Generating Random Numbers with a Given Distribution", IEEE TSE 17(9), 1991, 972-975,
+doi 10.1109/32.92917. See also Knuth, Vol. 2, 3.4.1. Gate for the figures: `test/SamplerDocNumbers.test.js`.

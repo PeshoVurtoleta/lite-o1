@@ -1076,7 +1076,7 @@ Formula checks: none needed here. KN2 below is a sketch and was not run; the lit
 Source: a list of 48 Knuth titles, checked against this package by the maintainer's Learning session. Not reviewed,
 not ruled. No source file changed.
 
-- **TO DO: the Reservoir credit is wrong.** The docs say "Vitter's Algorithm R". Vitter's own paper ("Random Sampling
+- **TO DO (done in 1.14.0): the Reservoir credit is wrong.** The docs say "Vitter's Algorithm R". Vitter's own paper ("Random Sampling
   with a Reservoir", 1985, https://www.cs.umd.edu/~samir/498/vitter.pdf) says Algorithm R is due to Alan Waterman.
   Suggested wording: "Algorithm R (Alan Waterman; described by Vitter, 1985)". The algorithm does not change.
   - Sites at 6a892ff (grep `vitter`, any case; node_modules and .handoff not searched): README.md:3, :20, :1962;
@@ -1088,3 +1088,30 @@ not ruled. No source file changed.
 - **No new member and no speedup** from the rest of the list. Two volumes that are not on it look more useful, from
   general knowledge and NOT read: Vol. 2 section 3.4 (random sampling, for Reservoir and AliasTable) and Vol. 3
   (sorting and searching).
+
+## 20. Sampler PRNG quality (2026-12-14) -- two defects confirmed, two new, fixes compared
+
+Source: Knuth Vol. 2, 3.4.1 and 3.6 (leads by the dispatcher), then this package's own enumeration. Probes are
+repo-ignored: `.handoff/research/sampler-prng-2026-12-14/`. Proposal and rulings: `.handoff/PROPOSAL-sampler-prng.md`.
+Counts only; nothing timed. Figures below are from `.handoff/sampler-1140/evidence/doc-numbers.json` (2026-12-25, node
+v26.8.2, 1 run; old build 047d36ab), with its ids.
+
+- **AliasTable.** The accept word followed the column word by the multiplier 1664525, so within one column the accept
+  words covered the range unevenly. Worst accept error, full period: about 0.95% at 2^16, 15% at 2^20, 60% at 2^22, 98%
+  at 2^26 (OLD_N1_full_*). Rule learned: when one LCG word is conditioned on the one before it, judge the multiplier by
+  the continued fraction of a / 2^32, not by its spectral score alone.
+- **Reservoir.** A 32-bit state has ceil(k * 2^32 / (seen + 1)) accepting words. Past 2^32 items slots go dead one after
+  another. No index formula on the 32-bit word alone can repair it: it needs a wider state or a limit.
+- **Seeds.** Seeds were offsets on one orbit, so q and q + 1 mostly shared the first draw. `Date.now()` was as bad as a
+  counter; a hash of the seed fixes that, but `Date.now()` still repeats within one millisecond.
+- **Pairs.** Reservoir: no practical effect. RandomSet: the next draw depended strongly on the last one in large sets.
+- **Best cheap form for AliasTable:** one advance of 1812433253, accept word = the same word times 0x9E3779B1. Both
+  multipliers, and the link from the accept word to the next column, must be checked.
+- **Lost:** one draw split in two (accept pattern of period 2^32 / n for n = 2^b), hashing the accept word (worst column
+  is random-like), two words from one 32-bit state, a cap at 2^32 alone.
+
+**Outcome (1.14.0).** RandomSet and AliasTable use one advance of 1812433253 per draw. The state word is int32 (`| 0`,
+because a uint32 word passed to `Math.imul` allocates in Maglev code on Node), and the index is the product truncated
+with `>>> 0`. AliasTable accepts with that word times 0x9E3779B1. Reservoir uses xoroshiro64*. Each constructor mixes
+its seed with fmix32 and a constant of its own. Accept error now: about 0.090% at 2^20 and 0.32% at 2^22 (N1_b20,
+N1_b22), about 4.2% at 2^26 (N1_b26, computed, not gated). See the amendments to ADR 0011, 0020 and 0026.

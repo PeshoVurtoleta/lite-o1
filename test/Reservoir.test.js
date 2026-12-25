@@ -1,7 +1,7 @@
 /**
  * @zakkster/lite-o1 -- Reservoir boundary + differential + statistical suite (node:test).
  *
- * Proves the Reservoir contract (Vitter's Algorithm R -- exact uniform k-sampling from an
+ * Proves the Reservoir contract (Algorithm R, Waterman / Vitter 1985 -- uniform k-sampling from an
  * unbounded stream in fixed memory k):
  *   1. Surface + getters: size = min(seen, k), seen, capacity, seed.
  *   2. Fill phase (seen < k): the first k items are stored verbatim in stream order.
