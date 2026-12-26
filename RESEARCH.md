@@ -1092,9 +1092,10 @@ not ruled. No source file changed.
 ## 20. Sampler PRNG quality (2026-12-14) -- two defects confirmed, two new, fixes compared
 
 Source: Knuth Vol. 2, 3.4.1 and 3.6 (leads by the dispatcher), then this package's own enumeration. Probes are
-repo-ignored: `.handoff/research/sampler-prng-2026-12-14/`. Proposal and rulings: `.handoff/PROPOSAL-sampler-prng.md`.
-Counts only; nothing timed. Figures below are from `.handoff/sampler-1140/evidence/doc-numbers.json` (2026-12-25, node
-v26.8.2, 1 run; old build 047d36ab), with its ids.
+repo-ignored: `.handoff/research/sampler-prng-2026-12-14/`. Proposal and rulings:
+`.handoff/archive/1.14.0/PROPOSAL-sampler-prng.md`. Counts only; nothing timed. Figures below are from
+`.handoff/archive/1.14.0/sampler-1140/evidence/doc-numbers.json` (2026-12-25, node v26.8.2, 1 run; old build 047d36ab),
+with its ids.
 
 - **AliasTable.** The accept word followed the column word by the multiplier 1664525, so within one column the accept
   words covered the range unevenly. Worst accept error, full period: about 0.95% at 2^16, 15% at 2^20, 60% at 2^22, 98%

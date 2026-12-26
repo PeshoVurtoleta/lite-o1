@@ -75,7 +75,7 @@ async function child() {
         FV[i] = i / 8 + 0.0625;
     }
     let head = 0;
-    // The loop bodies of windows `neg` and `evict` of .handoff/pcbox/gate/nat-pc5.mjs.
+    // The loop bodies of windows `neg` and `evict` of .handoff/archive/1.14.0/pcbox/gate/nat-pc5.mjs.
     function neg(m, n) { for (let i = 0; i < n; i++) { const k = NK[i & 2047]; m.delete(k); m.set(k, i); m.set(k, i & 7); SINK[0] = (SINK[0] + (m.get(k) === (i & 7) ? 1 : 0) + (m.has(k) ? 1 : 0)) | 0; } }
     function evict(m, n) { for (let i = 0; i < n; i++) { m.delete(PK[head]); m.set(PK[(head + LIVE) & 8191], FV[head]); head = (head + 1) & 8191; } }
     function box(m, n) { for (let i = 0; i < n; i++) { BOX[0] = i + 0.5; SINK[1] = (SINK[1] + (BOX[0] > 0 ? 1 : 0)) | 0; } }

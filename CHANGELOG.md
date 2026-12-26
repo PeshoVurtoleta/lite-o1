@@ -34,8 +34,8 @@ issues (engine 56424b2). No method, type or export is added or removed. The rost
 - All three: seeds q and q + 1 gave mostly the same first draw. With one seed and one size, `RandomSet` and `AliasTable`
   picked the same first index, and each later `AliasTable` column was every second `RandomSet` draw.
 
-  Counts, 1.13.3 (047d36ab) -> new build, from `.handoff/sampler-1140/h1/` (repository owner only; the new values were
-  logged on d6457164, and the landed build draws the same):
+  Counts, 1.13.3 (047d36ab) -> new build, from `.handoff/archive/1.14.0/sampler-1140/h1/` (repository owner only; the
+  new values were logged on d6457164, and the landed build draws the same):
 
   - worst deviation from an expected 2048 of 4096 words, 533 -> 2: `AliasTable` accepts at accept probability 0.5, and
     `RandomSet` next draws landing in the lower half (2^20 entries, 256 columns / members checked each);

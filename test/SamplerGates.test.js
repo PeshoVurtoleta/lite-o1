@@ -1,7 +1,7 @@
 /**
  * @zakkster/lite-o1 -- SAMPLER-1140 gates (H1 / T5, node:test).
  *
- * Written FROM .handoff/SPEC-sampler-1140.md (CURRENT R-1..R-4, R-7..R-9, R-11 + ASSERTIONS A1, A2, A3, A4, A6, A8),
+ * Written FROM .handoff/archive/1.14.0/SPEC-sampler-1140.md (CURRENT R-1..R-4, R-7..R-9, R-11 + ASSERTIONS A1, A2, A3, A4, A6, A8),
  * never from the implementation. Every expected value is the spec's, or a closed form noted at the lane.
  *
  * Build under test: env LITE_O1_SAMPLER_BUILD=<abs path to an O1.js>, else ../O1.js. The adapter is picked by the

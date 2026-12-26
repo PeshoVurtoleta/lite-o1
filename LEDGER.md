@@ -49,13 +49,13 @@ and `decisions/`; they are not copied here.
 - **Root cause:** G is clean only when V8 inlines `_h1` and `_h2` into `_evict`. In G they return only a bucket index, so
   this is not B1 cause 1. The moved key is a plain double there; the likely cause is that passing a large one to a call
   V8 did not inline makes a heap number, on Node too. With inlining off, evictions of small keys read 0, and of keys
-  above 2^32 7 to 8 on d8 and 10 on Node, per 1e6 (5 runs each, `.handoff/pcbox/raw/r13.log`). Which call allocates was
-  not shown.
-- **Evidence:** `.handoff/cuckoo-fix/runs/h4.out`, d8 15.7.37 with pointer compression, 2026-12-25, build 265f2ce6, 10
-  runs per cell, scavenges per window (evict per 4e6). Default flags: 0 in all four windows, 10 of 10 pass for each of
-  the two seeds. Inlining off: 0 of 10 pass for each seed; `evict` reads 30 to 31, the other three windows 0. The
-  earlier research also saw single runs over the limit of 2 on default flags (d8 4 in 1 of 10, Node 10 in 1 of 5;
-  `.handoff/pcbox/PROPOSAL-cuckoo-pcbox.md`).
+  above 2^32 7 to 8 on d8 and 10 on Node, per 1e6 (5 runs each, `.handoff/archive/1.14.0/pcbox/raw/r13.log`). Which call
+  allocates was not shown.
+- **Evidence:** `.handoff/archive/1.14.0/cuckoo-fix/runs/h4.out`, d8 15.7.37 with pointer compression, 2026-12-25, build
+  265f2ce6, 10 runs per cell, scavenges per window (evict per 4e6). Default flags: 0 in all four windows, 10 of 10 pass
+  for each of the two seeds. Inlining off: 0 of 10 pass for each seed; `evict` reads 30 to 31, the other three
+  windows 0. The earlier research also saw single runs over the limit of 2 on default flags (d8 4 in 1 of 10, Node 10
+  in 1 of 5; `.handoff/archive/1.14.0/pcbox/PROPOSAL-cuckoo-pcbox.md`).
 - **Law:** 1. Do not rest a zero-GC claim on an inlining decision.
 - **Gate:** the no-inlining runs of `npm run torture:d8` fail a build that keeps a hash call in `_evict`.
 - **Reopen only with:** its own review, and a run where this form reads 0 with inlining off.
@@ -93,7 +93,7 @@ and `decisions/`; they are not copied here.
 - **Evidence, all three causes** (2026-12-23, minor GCs per 1e6 operations, 1 MB semi-space, default flags, keys and
   values from arrays that also hold an object). One heap number per operation reads 11 to 12 on d8 and 15 to 16 on Node.
   Lowest and highest window on 047d36ab; d8: 3 seeds, 10 runs each; Node: 1 seed, 5 runs; two windows per run
-  (`.handoff/pcbox/raw/r13.log`):
+  (`.handoff/archive/1.14.0/pcbox/raw/r13.log`):
 
   | operation | d8, small keys | d8, > 2^32 | d8, < -2^32 | Node, small keys | Node, > 2^32 | Node, < -2^32 |
   |---|---|---|---|---|---|---|
@@ -104,9 +104,10 @@ and `decisions/`; they are not copied here.
   | the same, fractional values | 8-23 | 15-30 | 55-72 | 10 | 20-21 | 76 |
 
   - Closer to the limits, Node: evictions read 0 with keys from 2^30 to 2^31 and 10 to 11 from 2^31 to 2^32 (5 runs,
-    `.handoff/pcbox/review-r1/r1.log`). `get` and `has` read 0 with keys from -2^31 to -2^30 and 15 to 16 from -2^32
-    to -2^31 (3 runs, `.handoff/pcbox/review-r2/r1.log`). On d8 keys from -2^31 to -2^30 already read 11 to 12 there.
-    The exact edge values, and moved values that are large whole numbers, were not measured on 1.13.3.
+    `.handoff/archive/1.14.0/pcbox/review-r1/r1.log`). `get` and `has` read 0 with keys from -2^31 to -2^30 and 15 to 16
+    from -2^32 to -2^31 (3 runs, `.handoff/archive/1.14.0/pcbox/review-r2/r1.log`). On d8 keys from -2^31 to -2^30
+    already read 11 to 12 there. The exact edge values, and moved values that are large whole numbers, were not measured
+    on 1.13.3.
   - Cause 2: two research builds that differ only in a unary `+` on the moved key and value (Node, 5 runs,
     `review-r1/r1.log`). Without it evictions read 10 to 11 with keys above 2^32, and 20 to 21 with such keys and
     fractional values; with it both read 0. (Keys below -2^32 still read 54 with it in `review-r1/r1.log` and 53 to 54
@@ -122,26 +123,27 @@ and `decisions/`; they are not copied here.
     A plain function that V8 does not inline also reads 11 to 12 on d8 and 15 to 16 on Node with such keys (3 runs,
     `review-r2/r2.log`), so a call V8 does not inline can explain part of it. Which call that is in `CuckooMap` was
     not shown.
-- **Evidence, cause 1:** `.handoff/sampler-1140/flake/` exp2 and exp3. With no forced compile, 12 and 11 scavenges per
-  1e6 iterations (1 MB semi-space) in 25 of 25 runs on 047d36ab and on d6457164. With default flags, builds whose hash
-  return is always a small integer read 0; with `--no-turbo-inlining` and seed 0 two of the three read 52 again, the
-  same as 047d36ab, and with the other seed all three allocate (46, 120 and 120; 047d36ab 120). A loop that also calls
-  `get` and `has` reads 6 and 6 (25 of 25 runs); why it costs half was not shown. Node (exp8, 3 runs each, small and
-  very large positive keys, see the correction): `delete` + `set` and `get` read 0 and `has` 0 or 1 minor GCs per
-  1.02e6 calls, in TurboFan and in Maglev code; a one-number-per-call control reads 16. Below Maglev 047d36ab
-  allocates on Node with small keys too, as RandomSet does in B2 (exp7, 3 runs each: `delete` + `set` 163, `get` 102,
-  `has` 71).
+- **Evidence, cause 1:** `.handoff/archive/1.14.0/sampler-1140/flake/` exp2 and exp3. With no forced compile, 12 and 11
+  scavenges per 1e6 iterations (1 MB semi-space) in 25 of 25 runs on 047d36ab and on d6457164. With default flags,
+  builds whose hash return is always a small integer read 0; with `--no-turbo-inlining` and seed 0 two of the three read
+  52 again, the same as 047d36ab, and with the other seed all three allocate (46, 120 and 120; 047d36ab 120). A loop
+  that also calls `get` and `has` reads 6 and 6 (25 of 25 runs); why it costs half was not shown. Node (exp8, 3 runs
+  each, small and very large positive keys, see the correction): `delete` + `set` and `get` read 0 and `has` 0 or 1
+  minor GCs per 1.02e6 calls, in TurboFan and in Maglev code; a one-number-per-call control reads 16. Below Maglev
+  047d36ab allocates on Node with small keys too, as RandomSet does in B2 (exp7, 3 runs each: `delete` + `set` 163,
+  `get` 102, `has` 71).
 - **Fix** (86cbccd3, released in 1.14.0; published 1.13.3 has the defect, earlier versions were not measured): `_cuHash`
   is gone. The hash is written out in `_h1`, in `_h2` and in the loop of `_evict`, so only a masked bucket index is
   returned (cause 1). Unary `+` on the moved key and value in `_evict` (cause 2) and on the copied key in `_h1` and
   `_h2` (cause 3) keeps them plain doubles. Results, public API, slot layout and seeds are identical: 1,980,000
   hashes, 900,000 operations, 17,416 evictions and 632 re-seeds give the same digest as before
-  (`.handoff/cuckoo-fix/runs/h5b.out`). `_evict` is now 484 bytes of bytecode (was 245), `_h1` and `_h2` 216 (were
-  22). Details: ADR 0017, addendum 2026-12-25.
+  (`.handoff/archive/1.14.0/cuckoo-fix/runs/h5b.out`). `_evict` is now 484 bytes of bytecode (was 245), `_h1` and `_h2`
+  216 (were 22). Details: ADR 0017, addendum 2026-12-25.
 - **Evidence of the fix, d8:** 15.7.37 with pointer compression, no forced compile, 40 runs per cell, two seeds,
-  1 MB semi-space, 2026-12-25 (`.handoff/cuckoo-fix/runs/h4.out`). Scavenges per 1e6 iterations; evict per 4e6.
-  Before is 4555bcfb, which has the same `CuckooMap` code as 1.13.3; new is 39837121. New reads 0 in all four windows
-  in 160 of 160 runs. Before is over the limit in 160 of 160 runs. A control with one number per iteration reads 11 to
+  1 MB semi-space, 2026-12-25 (`.handoff/archive/1.14.0/cuckoo-fix/runs/h4.out`). Scavenges per 1e6 iterations; evict
+  per 4e6. Before is 4555bcfb, which has the same `CuckooMap` code as 1.13.3; new is 39837121. New reads 0 in all four
+  windows in 160 of 160 runs. Before is over the limit in 160 of 160 runs. A control with one number per iteration reads
+  11 to
   12. Before:
 
   | flags, seed | delset | rest | neg | evict |
@@ -154,15 +156,16 @@ and `decisions/`; they are not copied here.
 - **Evidence of the fix, Node:** `test/CuckooMapAlloc.test.js`, two windows of 1e6, minor GCs. New reads 0 and 0 for
   large negative keys and for evictions with fractional values: 10 of 10 runs on v26.8.2 and one run each on v22.23.5
   and v24.22.3 (`runs/h5b.out`). Before reads 53 to 55 and 47 to 48, one run on each of the three
-  (`.handoff/cuckoo-fix/helper/run1.log`). The box control reads 15 to 16.
+  (`.handoff/archive/1.14.0/cuckoo-fix/helper/run1.log`). The box control reads 15 to 16.
 - **Can still allocate:** `get` of a value outside the small-integer range (B3); a large key, or a large or fractional
   value, that the loop computes or reads from a `Float64Array`; `forEach` with a callback V8 does not inline; Maglev
   code for large negative keys and for evictions that move large keys or fractional values (B4); the re-seed's
-  snapshot arrays, by design. Evidence, minor GCs per 1e6: `.handoff/review/CUCKOO-PCBOX/s2.out` (39837121, default
-  flags, 2 runs per cell; d8, then Node): large keys and values computed or from a `Float64Array` read 0 with one call
-  site, 10 to 12 and 13 to 15 with eight; `get` of such values 11 to 12 and 15 to 16; `forEach` 0 with one callback, 7
-  and 10 with six. Maglev: `.handoff/pcbox/raw/r13.log` (research build 02565033, same `CuckooMap` code, 5 runs):
-  `get` of keys below -2^32 reads 11 to 12 and 15 to 16, evictions of keys above 2^32 read 7 to 8 and 10 to 11.
+  snapshot arrays, by design. Evidence, minor GCs per 1e6: `.handoff/archive/1.14.0/review/CUCKOO-PCBOX/s2.out`
+  (39837121, default flags, 2 runs per cell; d8, then Node): large keys and values computed or from a `Float64Array`
+  read 0 with one call site, 10 to 12 and 13 to 15 with eight; `get` of such values 11 to 12 and 15 to 16; `forEach` 0
+  with one callback, 7 and 10 with six. Maglev: `.handoff/archive/1.14.0/pcbox/raw/r13.log` (research build 02565033,
+  same `CuckooMap` code, 5 runs): `get` of keys below -2^32 reads 11 to 12 and 15 to 16, evictions of keys above 2^32
+  read 7 to 8 and 10 to 11.
 - **Not measured:** speed (not compared), Chrome or Electron themselves, versions before 1.13.3.
 - **Law:** 1 and 6. The old d8 lane compiled its loop by force, and that state hid the allocation in 9 of 40 runs. An
   allocation gate also needs natural tier-up, with default flags and with inlining off.
@@ -189,26 +192,27 @@ and `decisions/`; they are not copied here.
 - **Known limit (accepted by the maintainer, 2026-12-23):** with more than 2^31 live members (over 16 GiB of arrays) the
   drawn index can be >= 2^31, and `sample` then allocates with default flags too, as published 047d36ab already does: 153
   to 154 minor GCs per 2e6 such calls on 4555bcfb, 244 to 245 on 047d36ab, 5 runs each, 1 MB semi-space
-  (`.handoff/review/SAMPLER-B1b2/rev/run2.out`; the size was injected into private fields, every member 0). An int32 state
-  with `Math.floor` (dd3f03e5) reads 0 there, but 30 to 31 when the drawn member is itself >= 2^31; it costs 102 bytecode
-  bytes (`.handoff/sampler-1140/b1b/probe/run.log`) instead of 90. `removeRandom` reads 0 there with default flags on
-  047d36ab and 4555bcfb. AliasTable cannot reach it (n <= 2^26). Not measured on d8. Withdrawn: "047d36ab 0" in
-  `.handoff/sampler-1140/b1b/ruling/run.log` and `.handoff/review/SAMPLER-B1b/rev/all2.out`; none of that probe's draws on
-  047d36ab reached an index >= 2^31.
-- **Evidence:** `.handoff/sampler-1140/perfred/` exp5 and exp6. Minor GCs per 4.1e6 calls under `--no-turbofan`, 3 of 3
-  runs each, 047d36ab then d6457164: `sample` 0 / 31, `removeRandom` 0 / 31, `AliasTable.sample` 0 / 63,
-  `Reservoir.add` (int32 state) 0 / 0. 8c4ee075 reads 0 in all four (`.handoff/sampler-1140/b1b/e/gate.log`). The
-  state-only change is build dd3f03e5, `.handoff/sampler-1140/b1b/probe/run.log`, 3 of 3 runs: `sample`, `removeRandom`
-  and `AliasTable.sample` read 0. Below Maglev 047d36ab and d6457164 both allocate (`sample` 344, then 233 to 234;
-  8c4ee075 171, 1 run, `.handoff/review/SAMPLER-B1b/rev/all.out`). `test:perf`
-  "RandomSet sample-read" run alone fails 0 of 25 and 25 of 25; in the full suite 0 of 4 and 2 of 4.
-  On 8c4ee075 it passes alone in 25 of 25.
+  (`.handoff/archive/1.14.0/review/SAMPLER-B1b2/rev/run2.out`; the size was injected into private fields, every member
+  0). An int32 state with `Math.floor` (dd3f03e5) reads 0 there, but 30 to 31 when the drawn member is itself >= 2^31;
+  it costs 102 bytecode bytes (`.handoff/archive/1.14.0/sampler-1140/b1b/probe/run.log`) instead of 90. `removeRandom`
+  reads 0 there with default flags on 047d36ab and 4555bcfb. AliasTable cannot reach it (n <= 2^26). Not measured on d8.
+  Withdrawn: "047d36ab 0" in `.handoff/archive/1.14.0/sampler-1140/b1b/ruling/run.log` and
+  `.handoff/archive/1.14.0/review/SAMPLER-B1b/rev/all2.out`; none of that probe's draws on 047d36ab reached an index >=
+  2^31.
+- **Evidence:** `.handoff/archive/1.14.0/sampler-1140/perfred/` exp5 and exp6. Minor GCs per 4.1e6 calls under
+  `--no-turbofan`, 3 of 3 runs each, 047d36ab then d6457164: `sample` 0 / 31, `removeRandom` 0 / 31, `AliasTable.sample`
+  0 / 63, `Reservoir.add` (int32 state) 0 / 0. 8c4ee075 reads 0 in all four
+  (`.handoff/archive/1.14.0/sampler-1140/b1b/e/gate.log`). The state-only change is build dd3f03e5,
+  `.handoff/archive/1.14.0/sampler-1140/b1b/probe/run.log`, 3 of 3 runs: `sample`, `removeRandom` and
+  `AliasTable.sample` read 0. Below Maglev 047d36ab and d6457164 both allocate (`sample` 344, then 233 to 234; 8c4ee075
+  171, 1 run, `.handoff/archive/1.14.0/review/SAMPLER-B1b/rev/all.out`). `test:perf` "RandomSet sample-read" run alone
+  fails 0 of 25 and 25 of 25; in the full suite 0 of 4 and 2 of 4. On 8c4ee075 it passes alone in 25 of 25.
 - **Law:** 1 and 2. The engine review saw `test:perf` pass once; here it passed 2 of 4 full-suite runs.
 - **Gate:** `test/SamplerMaglev.test.js`, a `node --no-turbofan` child in `npm test`: at most 2 minor GCs per 1e6 calls. It
   fails on d6457164 for `sample`, `removeRandom` and `AliasTable.sample`, and has a box control and a uint32-state control
   that must read above zero. It needs a Node that has Maglev and fails by design without it: 5 of its 7 tests fail on
-  22.23.5; all pass on 24.22.3 and 26.8.2 (8c4ee075, 1 run each, `.handoff/review/SAMPLER-B1b/rev/all.out`). The known
-  limit above has no gate.
+  22.23.5; all pass on 24.22.3 and 26.8.2 (8c4ee075, 1 run each,
+  `.handoff/archive/1.14.0/review/SAMPLER-B1b/rev/all.out`). The known limit above has no gate.
 - **Reopen only with:** a Node version where the uint32 form reads 0 under `--no-turbofan`; for the known limit, a user with
   more than 2^31 members.
 
@@ -232,10 +236,10 @@ and `decisions/`; they are not copied here.
     both engines.
   - So the source of a method does not tell whether it allocates, and the place inside V8 was not found.
 - **Evidence:** 2026-12-23, minor GCs per 1e6 operations, 1 MB semi-space, default flags, 5 runs per cell, build
-  d6457164 (`.handoff/pcbox/raw/sweep.log`, `r8.log`, `t7.log`). A control that makes one number per operation reads
-  11 to 12 on d8 and 15 to 16 on Node; a loop that only sums array elements reads 0. Outside `RandomSet`, `AliasTable`
-  and `Reservoir`, d6457164 differs from published 1.13.3 in comments only, so these figures hold for 1.13.3 too;
-  `Reservoir.get` itself is unchanged.
+  d6457164 (`.handoff/archive/1.14.0/pcbox/raw/sweep.log`, `r8.log`, `t7.log`). A control that makes one number per
+  operation reads 11 to 12 on d8 and 15 to 16 on Node; a loop that only sums array elements reads 0. Outside
+  `RandomSet`, `AliasTable` and `Reservoir`, d6457164 differs from published 1.13.3 in comments only, so these figures
+  hold for 1.13.3 too; `Reservoir.get` itself is unchanged.
 
   | loop, fractional values unless named | d8 | Node |
   |---|---|---|
@@ -281,8 +285,8 @@ and `decisions/`; they are not copied here.
   3. The combine function of `WindowFold` and `WindowFoldUint32`, which takes and returns numbers that are not small
      integers. Shown on Node; on d8 the pushes read 0 before and after.
 - **Evidence:** 2026-12-23, minor GCs per 1e6 operations, 1 MB semi-space, `--no-turbofan`, build d6457164, which has
-  the same code as 1.13.3 in these classes (`.handoff/pcbox/raw/r10.log`). The repository's torture lanes on Node, 3
-  runs each, two windows per run; a window is 1e6 steps, 2e5 in the throw lanes:
+  the same code as 1.13.3 in these classes (`.handoff/archive/1.14.0/pcbox/raw/r10.log`). The repository's torture lanes
+  on Node, 3 runs each, two windows per run; a window is 1e6 steps, 2e5 in the throw lanes:
 
   | lane | d6457164 | diag/D |
   |---|---|---|
@@ -331,7 +335,7 @@ and `decisions/`; they are not copied here.
   passed all 15 lanes of `test/SamplerGates.test.js`, including the one that compares first draws of seed q and seed
   q + 1.
 - **Root cause:** the new multiplier already spreads neighbouring seeds, so their first draws differ without mixing.
-- **Evidence:** `.handoff/review/SAMPLER-B1/`, 2026-12-22.
+- **Evidence:** `.handoff/archive/1.14.0/review/SAMPLER-B1/`, 2026-12-22.
 - **Law:** 3.
 - **Gate:** the start-word lane of `test/SamplerGates.test.js` (lands with SAMPLER-1140) catches all three mutants.
 - **Reopen only with:** a statistic that tells a mixed from an unmixed seed without reading the start words.
@@ -344,8 +348,9 @@ and `decisions/`; they are not copied here.
   3400 it read 0 and 0 and passed on the same build.
 - **Root cause:** in the roomier map almost no `set` has to move an entry: 14 `_evict` calls in 8192 steps instead of
   2003. The lane checked its answers and its limit, not that it reached the case it is there for.
-- **Evidence:** `.handoff/review/CUCKOO-PCBOX/` s2.out (20 / 20 and 0 / 0, one run each) and s1.out (14 and 2003),
-  `.handoff/cuckoo-fix/runs/fixround/c.log` (the pin rejects the 3400 map), darwin-arm64, Node v26.8.2, 2026-12-25.
+- **Evidence:** `.handoff/archive/1.14.0/review/CUCKOO-PCBOX/` s2.out (20 / 20 and 0 / 0, one run each) and s1.out (14
+  and 2003), `.handoff/archive/1.14.0/cuckoo-fix/runs/fixround/c.log` (the pin rejects the 3400 map), darwin-arm64, Node
+  v26.8.2, 2026-12-25.
 - **Law:** 7. A lane for a rare branch counts how often it reached that branch, and pins the count exactly. "More than 0"
   would have passed here.
 - **Gate:** the lane now requires exactly 2003 `_evict` calls in 8192 steps, and fractional values. The d8 child
@@ -361,8 +366,9 @@ and `decisions/`; they are not copied here.
   `test/d8/cuckoo-nat.mjs` replaces it.
 - **Root cause:** two compile states. The 6 runs reached the window without a standalone TurboFan compile of `delete`;
   the 0 runs had one. This separates 80 of 80 runs. No compile or deopt line falls inside any cuckoo-smi window.
-- **Evidence:** `.handoff/sampler-1140/flake/` exp1 (047d36ab 9 runs at 0 and 31 at 6; d6457164 13 and 27) and exp2: a
-  window 4 times longer reads 24 or 25 in 28 of 40 runs (0 in the other 12), so the cost is per iteration.
+- **Evidence:** `.handoff/archive/1.14.0/sampler-1140/flake/` exp1 (047d36ab 9 runs at 0 and 31 at 6; d6457164 13
+  and 27) and exp2: a window 4 times longer reads 24 or 25 in 28 of 40 runs (0 in the other 12), so the cost is per
+  iteration.
 - **Law:** 4. Divide the count by the window length first: the result is an average. Here it is about 6 bytes per
   iteration, half a 12-byte number. That fits one call whose int32 result is outside the 31-bit range half the time,
   but it was not shown (B1).
@@ -375,9 +381,9 @@ and `decisions/`; they are not copied here.
   control read 0.
 - **Root cause:** the keys came from an array V8 stores as raw doubles, so reading a key to pass it to a call made the
   heap number. The control wrote into the same kind of array and allocated nothing.
-- **Evidence:** `.handoff/sampler-1140/flake/` exp7 (flawed) and exp8 (keys and control in arrays that hold objects):
-  the library reads 0 (`has` 0 or 1) with these positive keys, the control 16. Large negative keys do allocate on Node:
-  B1, case 3.
+- **Evidence:** `.handoff/archive/1.14.0/sampler-1140/flake/` exp7 (flawed) and exp8 (keys and control in arrays that
+  hold objects): the library reads 0 (`has` 0 or 1) with these positive keys, the control 16. Large negative keys do
+  allocate on Node: B1, case 3.
 - **Law:** a zero-GC probe needs a control that reads above zero before any of its numbers count.
 - **Reopen only with:** not applicable; this is a rule for probes.
 
@@ -387,9 +393,9 @@ and `decisions/`; they are not copied here.
   0. A maintainer ruling was made on that figure.
 - **Root cause:** the injected start words were built for the new multiplier, so on 047d36ab none of the draws reached an
   index >= 2^31. The probe did not say so.
-- **Evidence:** `.handoff/review/SAMPLER-B1b2/rev/run2.out` (2026-12-23, node v26.8.2): with those words 047d36ab reaches
-  0 of 4096; with each build's own multiplier it reads 244 to 245 minor GCs per 2e6 calls, default flags, 5 runs.
-  Spec addendum A11 in `.handoff/SPEC-sampler-1140.md`.
+- **Evidence:** `.handoff/archive/1.14.0/review/SAMPLER-B1b2/rev/run2.out` (2026-12-23, node v26.8.2): with those words
+  047d36ab reaches 0 of 4096; with each build's own multiplier it reads 244 to 245 minor GCs per 2e6 calls, default
+  flags, 5 runs. Spec addendum A11 in `.handoff/archive/1.14.0/SPEC-sampler-1140.md`.
 - **Law:** 8. A before / after probe prints, for each build, how many calls reached the state. 0 hits = no verdict.
 - **Gate:** none; this is a rule for probes.
 - **Reopen only with:** not applicable.
