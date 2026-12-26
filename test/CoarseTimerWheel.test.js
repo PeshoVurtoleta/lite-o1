@@ -46,8 +46,8 @@ function levelOf(now, delay) {
     return 8;
 }
 
-test('VERSION is the frozen 1.13.3 string', () => {
-    assert.equal(VERSION, '1.13.3');
+test('VERSION is the frozen 1.14.0 string', () => {
+    assert.equal(VERSION, '1.14.0');
 });
 
 // ---------------------------------------------------------------------------

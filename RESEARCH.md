@@ -976,7 +976,7 @@ and a ruled PROPOSAL before any planner pass; 16.5-16.6 are test-only.
       module-level `_cuHash` by `_h1` / `_h2` (:3214, :3217): the call-boundary class above. They are Smis on
       Node, but on a 31-bit-Smi engine half of all int32 values are not, and the comment at :3181-3182 ("a
       tagged SMI, never a boxed HeapNumber") holds only for 32-bit Smis. The strongest candidate.
-      (Since fixed in the repository, not released: `_cuHash` is gone. LEDGER.md B1 names all three causes.)
+      (Fixed in 1.14.0: `_cuHash` is gone. LEDGER.md B1 names all three causes.)
     - RandomSet, AliasTable and Reservoir keep their RNG word as a uint32 in a plain field (`this._s = seed >>> 0`,
       O1.js:1030, :4499, :6170; AliasTable and Reservoir also `_seed`, :4498, :6169). The default seed
       `0x9e3779b1` is above 2^31, a non-Smi on every engine, so Node's torture lanes already drive these fields
@@ -988,7 +988,7 @@ and a ruled PROPOSAL before any planner pass; 16.5-16.6 are test-only.
     windows are gated at <= 2 scavenges per 1e6 calls. CuckooMap does allocate there: a loop of `delete` + `set`
     on 1.13.3. Cause and evidence are in LEDGER.md B1 (the value RETURNED by `_cuHash` from a call V8 did not
     inline, not only the seed argument named above).
-    FIXED in the repository after 1.13.3, not released yet: all three causes are in LEDGER.md B1.
+    FIXED in 1.14.0: all three causes are in LEDGER.md B1.
 - **16.6 Test lead: a CIDF lane for BitSet, with FastBit1024 as a second implementation (lead CIDF: lite-loglogn
   RESEARCH 20, adopted by lite-fastbit32 RESEARCH 22).**
   - The oracle is CIDF's plain reference (a Uint8Array of bits). One seeded op stream runs through the reference

@@ -282,8 +282,8 @@ a heap number, which is an allocation.
   `_evict`, so no int32 hash crosses a call. Four unary `+` make V8 keep plain doubles: `a = +k` in
   `_h1` and in `_h2`, `ck = +k` and `cv = +v` in `_evict`. The `+` signs look redundant and are not.
   The three copies must stay equal, the seed apart: a lookup finds a moved key only if they agree.
-- **What it costs.** Three copies to keep in step, and a longer `_evict`: 484 bytes of bytecode, from
-  245, which is over V8's default limit for inlining one function
+- **What it costs.** Three copies to keep in step, and a longer `_evict`: 484 bytes of bytecode (it
+  was 245). That is over V8's default limit for inlining one function
   (`--max-inlined-bytecode-size=460`, d8 15.7.37 `--help`).
 - **What can still allocate, on both engines.**
   - `get` of a value that is not a small integer (a fraction, a large number, -0, an infinity). This
@@ -291,8 +291,8 @@ a heap number, which is an allocation.
   - A large key, or a large or fractional value, that the calling loop computes or reads from a
     `Float64Array`. A plain function that V8 does not inline allocates with such arguments too, so
     a call V8 does not inline can explain part of it; which call that is was not shown. Numbers
-    that already exist as heap numbers (elements of an ordinary array) and small integers are not
-    affected.
+    that already exist as heap numbers (elements of an array that also holds objects) and small
+    integers are not affected.
   - Warm-up code. The claim above is about TurboFan. In code from Maglev, V8's middle compiler,
     large negative keys, and evictions that move large keys or fractional values, still allocate.
   - `forEach`: each key and value outside the small-integer range that is passed to a callback V8
@@ -302,7 +302,7 @@ a heap number, which is an allocation.
   natural tier-up, on two seeds, with V8's default flags and with inlining off. Two must-fail arms
   put the 1.13.3 `_evict` and the 1.13.3 hash back. Without such a d8 the lane prints `D8 SKIP`.
   `test/CuckooMapAlloc.test.js` (`npm test`) covers causes 2 and 3 on Node; it cannot see cause 1.
-  Both gates read keys and values from ordinary arrays, so the `Float64Array` limit is documented
-  and not gated.
+  Both gates read their large keys and fractional values from arrays that also hold an object, so the
+  `Float64Array` limit is documented and not gated.
 - **Where this was found.** Research burst of 2026-12-23, on d8 15.7.37 (pointer-compressed) and
   Node v26.8.2, darwin-arm64. Not run inside Chrome or Electron.

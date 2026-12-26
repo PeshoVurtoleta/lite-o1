@@ -21,8 +21,9 @@
 //           small-integer range in half of the calls; it must allocate
 //           whenever calls stay real                                          1e6
 //   box     control: one heap number per iteration                            1e6
-// Keys and values come from ordinary arrays, so they already exist as heap numbers. Keys
-// computed in the loop or read from a Float64Array are a documented limit, not gated here.
+// Large keys and fractional values come from arrays that also hold an object, so they already
+// exist as heap numbers. Large keys computed in the loop or read from a Float64Array are a
+// documented limit, not gated here.
 //
 // Arms (the must-fail controls), a prototype patch before any map is built:
 //   arm=oldevict  _evict as in 1.13.3: no `+`, and the next bucket comes from _h1 / _h2

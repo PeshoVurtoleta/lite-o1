@@ -111,6 +111,7 @@ ones.
 - Draw bias, as a relative gap between two slots for a 64-bit integer draw: it grows with the stream, about 0.0000060%
   by 2^40 items and about 0.049% near the 2^53 limit. The rounding of doubles is not included.
 - 2^53 is where the `seen` counter stops being exact and `add` throws. It is not the draw's limit.
-- `get` of a fractional value can allocate one number per call (LEDGER.md B3).
+- `get` of a fractional value can allocate one number per call (LEDGER.md B3). Whole numbers outside V8's small-integer
+  range were not measured.
 
 **Credits.** Algorithm R is due to Alan Waterman and is described by J. S. Vitter (1985). See also Knuth, Vol. 2, 3.4.2.

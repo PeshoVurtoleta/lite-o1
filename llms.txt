@@ -1,6 +1,6 @@
 # @zakkster/lite-o1
 
-Version: 1.13.3
+Version: 1.14.0
 License: MIT (c) Zahary Shinikchiev <shinikchiev@yahoo.com>
 Runtime dependencies: none. ESM only. ASCII-only source. sideEffects: false.
 Node: >= 18.
@@ -13,7 +13,7 @@ op is O(1) worst-case (or O(1)-amortized where stated) and allocates zero bytes
 after construction, and a shipped witness harness demonstrates the flat
 throughput curve against a built-in foil.
 
-v1.13.3 ships twenty-one members: SparseSet, RingDeque, UnionFind, MonoDeque, MinStack,
+v1.14.0 ships twenty-one members: SparseSet, RingDeque, UnionFind, MonoDeque, MinStack,
 RandomSet, FreqO1, BucketQueue, TimerWheel, HierarchicalTimerWheel, RingLog, CuckooMap,
 SparseTable, BitSet, AliasTable, CoarseTimerWheel, WindowFold, RankSelect, EliasFano, Reservoir, and
 WindowFoldUint32. They share no mutable module state, so a bundler that imports one drops the others
@@ -147,7 +147,8 @@ RingLog).
   for the i-th item (1-indexed) retains it with probability k/i by overwriting a uniformly chosen slot
   (one xoroshiro64* step, two when the item can be kept, + one compare + one conditional store). So add /
   get are WORST-CASE O(1); in optimised (TurboFan) code add is 0 B/op, and a get of a fractional value
-  can allocate one number per call. It prints NO max-single-op line
+  can allocate one number per call (whole numbers outside V8's small-integer range were not
+  measured). It prints NO max-single-op line
   (the MinStack / TimerWheel worst-case cohort). The
   STREAMING uniform sampler completing the trio: RandomSet draws uniformly from a MATERIALIZED live set
   (stores every member), AliasTable is the STATIC WEIGHTED draw, Reservoir samples uniformly from an
@@ -177,7 +178,7 @@ RingLog).
   power of two), fail closed on a full push; the sibling of WindowFold's numeric SUM/MIN/MAX/PRODUCT
   aggregator. For numeric folds use WindowFold; for arbitrary-index / out-of-order range aggregation use
   @zakkster/lite-logn's Fenwick.
-- `VERSION` -- string, '1.13.3'.
+- `VERSION` -- string, '1.14.0'.
 
 ## SparseSet
 
@@ -954,10 +955,10 @@ when you want to keep only the last N and never block.
 - Hash: an inline murmur-style int32 finalizer over the 53-bit key (low 32 bits + high 21
   bits + sign) with two decorrelated per-instance seeds, all int32 math (no coercion). It is
   written out in _h1, _h2 and the eviction loop, so no int32 hash is returned from a call.
-- KNOWN ISSUE in published 1.13.3, fixed for the next release: heap numbers for large negative keys
+- KNOWN ISSUE in published 1.13.3, fixed in 1.14.0: heap numbers for large negative keys
   and for evictions that move large keys or fractional values, and, on pointer-compressed V8 (the
   build type Chrome and Electron use), in delete + set loops even with small keys. Results are
-  correct. The fix is in the repository and not released yet. Figures and causes: LEDGER.md
+  correct. Earlier versions were not measured. Figures and causes: LEDGER.md
   (repository only) entry B1.
 - What can still allocate with the fix, on both engines. A large number is one outside
   [-2^31, 2^31) on 64-bit Node, or outside [-2^30, 2^30) on pointer-compressed V8.
@@ -1414,7 +1415,8 @@ for a monotone integer SEQUENCE built on it. Sub-logarithmic predecessor/success
   same stream are bit-identical.
 
 Hot surface (add / get WORST-CASE O(1); in optimised (TurboFan) code add allocates nothing, a get of a
-fractional value can allocate one number per call):
+fractional value can allocate one number per call; whole numbers outside V8's small-integer range were not
+measured):
 
 - add(v) -> this            Offer one stream item. Fail closed: a non-clean value throws [lite-o1]
                             (typeof guard FIRST; a byte-identical no-op), and the 2^53 seen-count ceiling

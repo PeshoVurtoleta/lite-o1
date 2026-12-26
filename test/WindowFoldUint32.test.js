@@ -38,8 +38,8 @@ function naive(op, a) {
 
 // --- version + surface -----------------------------------------------------
 
-test('VERSION is the frozen 1.13.3 string', () => {
-    assert.equal(VERSION, '1.13.3');
+test('VERSION is the frozen 1.14.0 string', () => {
+    assert.equal(VERSION, '1.14.0');
 });
 
 test('capacity rounds UP to a power of two; op / size getters', () => {

@@ -4,7 +4,13 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.14.0] - 2026-12-26
+
+Minor: new generators in `RandomSet`, `AliasTable` and `Reservoir` (a given seed draws a different sequence than in
+1.13.x; engine 910a369), and the `CuckooMap` heap-number fix listed under Fixed, with the limits listed under Known
+issues (engine 56424b2). No method, type or export is added or removed. The roster stays at twenty-one. The released
+`O1.js` differs from the gated build b4b1161 (sha256/8 86cbccd3) only in the `VERSION` string and in comments (now
+7fd5aa10).
 
 ### Changed
 
@@ -13,7 +19,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   seed (uint32).
 - Each of the three mixes its seed once in the constructor (fmix32 with a constant of its own). `RandomSet` and
   `AliasTable` advance a 32-bit LCG once per draw with a new multiplier; `Reservoir` uses xoroshiro64* (Blackman and
-  Vigna). No method is added or removed.
+  Vigna).
+- Bytecode budget (`test/budget/limits.json`, bytes): `RandomSet.sample` 83 -> 90 and `removeRandom` 135 -> 142,
+  `Reservoir.add` 181 -> 347 and `reset` 15 -> 23 (the new generators); `CuckooMap._h1` and `_h2` 22 -> 216, `_evict`
+  245 -> 484, `_cuHash` (103) gone (the hash is written out). Every other limit is unchanged. The "o1" stamp moves
+  047d36ab -> 4555bcfb -> 86cbccd3 -> 7fd5aa10; the last step is the version string and comments.
 
 ### Fixed
 
@@ -38,9 +48,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `test/SamplerGates.test.js` gates the deviations (<= 8) and the shares of equal first draws (<= 0.02; 0.46 to 0.54) by
   threshold, and the `Reservoir` slots exactly.
 - `CuckooMap` made heap numbers in optimised code, on Node and on pointer-compressed V8 (the build type Chrome and
-  Electron use). Published 1.13.3 has this defect; the fix is in the repository and not released yet. Results were
-  correct. Earlier versions were not measured. A large number here is one outside [-2^31, 2^31) on 64-bit Node, or
-  outside [-2^30, 2^30) on pointer-compressed V8. In 1.13.3 these cases allocate:
+  Electron use). Published 1.13.3 has this defect; it is fixed in this release. Results were correct. Earlier
+  versions were not measured. A large number here is one outside [-2^31, 2^31) on 64-bit Node, or outside
+  [-2^30, 2^30) on pointer-compressed V8. In 1.13.3 these cases allocate:
   - on both: `get`, `has`, `set` and `delete` of a large negative key, on every call;
   - on both: a `set` that moves other entries (an eviction), when a moved key is large or a moved value is
     fractional;
@@ -117,7 +127,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `RandomSet.sample`: with more than 2^31 members it can allocate (1.13.3 does too).
 - Reading a fractional number back can allocate one number per call (`CuckooMap.get`, `RingDeque.popFront`,
-  `MinStack.pop`, `RingLog.newest`, `SparseTable.query`, `Reservoir.get` were seen to; `LEDGER.md` B3).
+  `MinStack.pop`, `RingLog.newest`, `SparseTable.query`, `Reservoir.get` were seen to; `LEDGER.md` B3). Of these, only
+  `CuckooMap.get` was measured with whole numbers outside the small-integer range; it allocates there too.
 - `CuckooMap`, with the fix above, can still allocate. On both engines:
   - `get` of a value outside the small-integer range (a fraction, a large number, `-0`, an infinity), one number per
     call in the loops measured (`LEDGER.md` B3, cause unknown);

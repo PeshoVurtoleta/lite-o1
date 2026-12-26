@@ -3,7 +3,7 @@
  * that doubles as a teachable textbook: each member solves a real problem AND
  * witnesses its constant on a host (the O(1) Witness -- see test/witness.mjs).
  *
- * v1.13.3 ships twenty-one members -- SparseSet, RingDeque, UnionFind, MonoDeque,
+ * v1.14.0 ships twenty-one members -- SparseSet, RingDeque, UnionFind, MonoDeque,
  * MinStack, RandomSet, FreqO1, BucketQueue, TimerWheel, HierarchicalTimerWheel,
  * RingLog, CuckooMap, SparseTable, BitSet, AliasTable, CoarseTimerWheel, WindowFold, RankSelect, EliasFano, Reservoir, and WindowFoldUint32 --
  * plus its `VERSION` const. The twenty-one are independent (no shared mutable module state),
@@ -20,7 +20,7 @@
  */
 
 /** Package version. One of the three version sites (package.json / VERSION / llms.txt). */
-export const VERSION = '1.13.3';
+export const VERSION = '1.14.0';
 
 /** Largest universe the Uint32 substrate + the (k >>> 0) key check can honor. */
 const MAX_UNIVERSE = 0x100000000; // 2^32
@@ -3239,14 +3239,15 @@ function _cuFmix32(h) {
  * The only allocators written in this class are the constructor, the per-protocol
  * [Symbol.iterator], and the rare O(capacity) re-seed (its snapshot arrays).
  *
- * Once V8 has optimised them (TurboFan), set / get / has / delete, evictions included,
- * allocate nothing, except heap numbers in two cases. Which ones depends on the calling
- * loop, and the place inside V8 was not found:
+ * Apart from that re-seed, once V8 has optimised them (TurboFan), set / get / has / delete,
+ * evictions included, allocate nothing, except heap numbers in two cases. Which ones depends
+ * on the calling loop, and the place inside V8 was not found:
  *   - get() of a value outside the small-integer range (a fraction, a large number, -0, an
  *     infinity).
  *   - any of the four methods, given a large key, or set() given a large or fractional value,
  *     that the calling loop computes or reads from a Float64Array. Small integers, and
- *     numbers that already exist as heap numbers (elements of an ordinary array), do not.
+ *     numbers that already exist as heap numbers (elements of an array that also holds
+ *     objects), do not.
  * The small-integer range is 32 bits on 64-bit Node and 31 bits on Chrome / Electron.
  * forEach() passes each key and value to the callback: when V8 does not inline that
  * callback, one outside the small-integer range can be a heap number too.

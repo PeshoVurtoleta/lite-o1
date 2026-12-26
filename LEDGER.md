@@ -12,9 +12,10 @@ and `decisions/`; they are not copied here.
   measurement traps.
 - `.handoff/` is gitignored: those evidence paths exist only in the maintainer's checkout.
 - `O1.js` builds are named by the first 8 hex digits of their sha256. 047d36ab is published 1.13.3. d6457164 is a
-  build of the unreleased sampler change (SAMPLER-1140); it was never committed or published. 4555bcfb is the build of that
+  build of the 1.14.0 sampler change (SAMPLER-1140); it was never committed or published. 4555bcfb is the build of that
   change with B2 fixed. 8c4ee075, also never committed, is the same code with one comment paragraph less. 86cbccd3 is the
-  build with the B1 fix (in the repository, not released); 39837121 is the same code with other comments.
+  build with the B1 fix; 39837121 is the same code with other comments. 7fd5aa10 is 1.14.0: the code of 86cbccd3 with the
+  new `VERSION` string and other comments.
 - All counts here are garbage-collection counts, not timings. Hosts: node v26.8.2 and d8 (V8's shell) 15.7.37 with
   pointer compression, darwin-arm64, 2026-12-23. The B1 fix was measured on 2026-12-25, also on node v22.23.5 and
   v24.22.3.
@@ -61,7 +62,7 @@ and `decisions/`; they are not copied here.
 
 ## B. Defects
 
-### B1. CuckooMap allocates, on pointer-compressed V8 and on Node (FIXED in the repository, not released)
+### B1. CuckooMap allocates, on pointer-compressed V8 and on Node (FIXED in 1.14.0)
 
 - **What happened:** with default flags, published 1.13.3 makes heap numbers in three cases (a fourth, `get` of a
   fractional value, is B3). Results are correct. A "large" number here is a whole number outside the engine's
@@ -90,8 +91,8 @@ and `decisions/`; they are not copied here.
 
   Causes 2 and 3 were shown by changing only that code in research builds: see Evidence.
 - **Evidence, all three causes** (2026-12-23, minor GCs per 1e6 operations, 1 MB semi-space, default flags, keys and
-  values from an ordinary array). One heap number per operation reads 11 to 12 on d8 and 15 to 16 on Node. Lowest and
-  highest window on 047d36ab; d8: 3 seeds, 10 runs each; Node: 1 seed, 5 runs; two windows per run
+  values from arrays that also hold an object). One heap number per operation reads 11 to 12 on d8 and 15 to 16 on Node.
+  Lowest and highest window on 047d36ab; d8: 3 seeds, 10 runs each; Node: 1 seed, 5 runs; two windows per run
   (`.handoff/pcbox/raw/r13.log`):
 
   | operation | d8, small keys | d8, > 2^32 | d8, < -2^32 | Node, small keys | Node, > 2^32 | Node, < -2^32 |
@@ -130,7 +131,7 @@ and `decisions/`; they are not copied here.
   1.02e6 calls, in TurboFan and in Maglev code; a one-number-per-call control reads 16. Below Maglev 047d36ab
   allocates on Node with small keys too, as RandomSet does in B2 (exp7, 3 runs each: `delete` + `set` 163, `get` 102,
   `has` 71).
-- **Fix** (86cbccd3, in the repository after 1.13.3, not released; users of 1.13.3 still have the defect): `_cuHash`
+- **Fix** (86cbccd3, released in 1.14.0; published 1.13.3 has the defect, earlier versions were not measured): `_cuHash`
   is gone. The hash is written out in `_h1`, in `_h2` and in the loop of `_evict`, so only a masked bucket index is
   returned (cause 1). Unary `+` on the moved key and value in `_evict` (cause 2) and on the copied key in `_h1` and
   `_h2` (cause 3) keeps them plain doubles. Results, public API, slot layout and seeds are identical: 1,980,000
