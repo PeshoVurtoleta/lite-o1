@@ -1,6 +1,6 @@
 # @zakkster/lite-o1
 
-Version: 1.14.0
+Version: 1.14.1
 License: MIT (c) Zahary Shinikchiev <shinikchiev@yahoo.com>
 Runtime dependencies: none. ESM only. ASCII-only source. sideEffects: false.
 Node: >= 18.
@@ -13,7 +13,7 @@ op is O(1) worst-case (or O(1)-amortized where stated) and allocates zero bytes
 after construction, and a shipped witness harness demonstrates the flat
 throughput curve against a built-in foil.
 
-v1.14.0 ships twenty-one members: SparseSet, RingDeque, UnionFind, MonoDeque, MinStack,
+v1.14.1 ships twenty-one members: SparseSet, RingDeque, UnionFind, MonoDeque, MinStack,
 RandomSet, FreqO1, BucketQueue, TimerWheel, HierarchicalTimerWheel, RingLog, CuckooMap,
 SparseTable, BitSet, AliasTable, CoarseTimerWheel, WindowFold, RankSelect, EliasFano, Reservoir, and
 WindowFoldUint32. They share no mutable module state, so a bundler that imports one drops the others
@@ -178,7 +178,7 @@ RingLog).
   power of two), fail closed on a full push; the sibling of WindowFold's numeric SUM/MIN/MAX/PRODUCT
   aggregator. For numeric folds use WindowFold; for arbitrary-index / out-of-order range aggregation use
   @zakkster/lite-logn's Fenwick.
-- `VERSION` -- string, '1.14.0'.
+- `VERSION` -- string, '1.14.1'.
 
 ## SparseSet
 
@@ -785,6 +785,11 @@ Id / delay / ticks model: ids integer [0, universe); delay integer [0, 2^26); ti
 advance throw), ABSENT on the QUERIES (has / cancel never throw). Re-entrant advance is a
 drainDue-callback exception (the nested-drainDue guard is the other) -- it throws [lite-o1] (schedule / cancel / clear stay legal).
 
+KNOWN ISSUE in 0.10.0 to 1.14.0, fixed in 1.14.1: after clear() with timers still pending,
+scheduling a timer 256 or more ticks ahead could make drainDue() hang, or leave timers that
+never fire, shorter ones included. Rarely, a timer fired too early. In those versions create a
+new wheel instead of calling clear(), or cancel() every pending timer first.
+
 ## CoarseTimerWheel
 
     new CoarseTimerWheel(universe, capacity = universe)
@@ -871,6 +876,10 @@ Id / delay / ticks model: ids integer [0, universe); delay integer [0, MAX_DELAY
 messages via String(x). null is not zero. Fail closed on the MUTATORS (schedule / advance throw),
 ABSENT on the QUERIES (has / cancel / peekNext / fireTimeOf never throw). Re-entrant advance is
 a drainDue-callback exception (the nested-drainDue guard is the other) -- it throws [lite-o1] (schedule / cancel / clear stay legal).
+
+KNOWN ISSUE in 1.6.0 to 1.14.0, fixed in 1.14.1: when a drainDue callback called clear() and
+then scheduled a timer, that timer could fire in the same drain, before its delay. In those
+versions schedule nothing after that clear() until drainDue has returned.
 
 ## RingLog
 
@@ -1659,10 +1668,10 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 
 ## Scripts
 
-- npm test           -- 1250 node:test cases (contract + boundary + differential fuzz).
+- npm test           -- 1290 node:test cases (contract + boundary + differential fuzz).
 - npm run test:types -- tsc --noEmit against O1.d.ts.
 - npm run torture    -- lite-leak + lite-gc-profiler: 0 B/op, 0 major GC, leak-free, plus a
-                        scavenge-count lane (max of two windows <= 2 minor GCs; 49 lanes; WindowFoldMinFracPre
+                        scavenge-count lane (max of two windows <= 2 minor GCs; 50 lanes; WindowFoldMinFracPre
                         gated; WindowFoldMinFrac REPORTED, KNOWN CALL-BOUNDARY). maxPauseMs is REPORTED, not gated.
 - npm run torture:controls -- control arms: each torture gate is proven able to fail (pause must
                         still pass).

@@ -1,7 +1,7 @@
 # lite-o1 -- which structure to pick (GUIDE)
 
 A repo-only decision guide for the O(1) family: which member, reach-for / avoid,
-and how to measure the constant yourself. At v1.14.0 the family is STABLE at twenty-one
+and how to measure the constant yourself. At v1.14.1 the family is STABLE at twenty-one
 members. The flowchart, the picker table and the per-member reach-for / avoid sections
 cover all twenty-one, SparseSet v0.1.0 through WindowFoldUint32 v1.11.0.
 It is NOT an API encyclopedia (that is the README + `O1.d.ts`); it answers "which
@@ -970,7 +970,7 @@ The combine bounds are pinned by `test/WindowFoldCombineBound.test.js`.
 
 ## Roadmap members (not yet shipped, planned)
 
-None. The roster is CLOSED at v1.14.0's twenty-one members. SlotPool, the last placeholder
+None. The roster is CLOSED at v1.14.1's twenty-one members. SlotPool, the last placeholder
 here, is NOT a lite-o1 member: a free-list slot allocator with generational (ABA-safe)
 handles is owned by `@zakkster/lite-arena` (a component-free `Arena` is exactly that pool),
 see [`decisions/0021`](./decisions/0021-slotpool-rejected.md). The recipe

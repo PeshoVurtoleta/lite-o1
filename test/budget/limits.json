@@ -1,6 +1,6 @@
 {
   "node": "v26.8.2",
-  "o1": "7fd5aa10",
+  "o1": "6ea4a1c4",
   "members": {
     "SparseSet": { "add": 151, "has": 71, "delete": 123, "clear": 7, "forEach": 39 },
     "RingDeque": { "pushFront": 96, "pushBack": 95, "popFront": 59, "popBack": 53, "peekFront": 27, "peekBack": 46, "clear": 12, "forEach": 67 },
@@ -17,7 +17,7 @@
     "SparseTable": { "query": 188, "at": 50, "forEach": 48 },
     "BitSet": { "test": 68, "unset": 122, "toggle": 123, "clear": 71, "firstSet": 53, "nextSet": 148, "or": 71, "popcount": 53, "forEach": 46, "_markNonEmpty": 140, "_markEmpty": 153, "_firstWordFrom": 427, "_rebuildSummary": 244, "_matchOrThrow": 36, "_bitsetCtz32": 29, "_bitsetPopcount32": 95, "and": 71, "intersects": 271, "isSubsetOf": 319, "equals": 296, "intersectionSize": 77, "unionSize": 77, "differenceSize": 79, "symmetricDifferenceSize": 77, "lastSet": 67, "prevSet": 157, "_lastWordTo": 446, "_bitsetMsb32": 21 },
     "AliasTable": { "sample": 129, "weightOf": 50, "forEach": 48, "clear": 11 },
-    "CoarseTimerWheel": { "schedule": 390, "cancel": 86, "peekNext": 10, "fireTimeOf": 87, "drainDue": 148, "advance": 138, "has": 71, "clear": 29, "forEach": 53, "_peekNextTick": 222, "_linkTail": 180, "_drainBucket": 340, "_removeNode": 368, "_cwFirstSetGE": 98 },
+    "CoarseTimerWheel": { "schedule": 390, "cancel": 86, "peekNext": 10, "fireTimeOf": 87, "drainDue": 163, "advance": 138, "has": 71, "clear": 29, "forEach": 53, "_peekNextTick": 222, "_linkTail": 180, "_drainBucket": 340, "_removeNode": 368, "_cwFirstSetGE": 98 },
     "WindowFold": { "push": 149, "evict": 40, "query": 305, "clear": 74, "forEach": 73, "_cmb": 70, "_advance": 340, "_finishReverse": 62 },
     "RankSelect": { "access": 58, "rank1": 293, "rank0": 61, "select1": 467, "select0": 632, "forEach": 82, "_rsCtz32": 29, "_rsPopcount32": 95, "_rsSelectInWord": 40 },
     "EliasFano": { "access": 43, "nextGEQ": 286, "forEach": 42, "_valueAt": 44, "_readLow": 93 },

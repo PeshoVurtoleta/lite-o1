@@ -4,6 +4,50 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.1] - 2026-12-26
+
+Patch: two timing-wheel defects around `clear()`. `HierarchicalTimerWheel` could hang or lose a timer after `clear()`
+with timers still pending, and `CoarseTimerWheel` could fire a timer too early after `clear()` inside a `drainDue`
+callback. No method, type or export is added or removed. The roster stays at twenty-one.
+
+### Fixed
+
+- `HierarchicalTimerWheel`: after `clear()` with timers still pending, a timer scheduled later that moves to a finer
+  level (a cascade; only timers scheduled 256 or more ticks ahead do) could be linked to itself. `drainDue()` then
+  never returned, or timers never fired and stayed in `size`, shorter ones in the same slot too. Rarely, a timer fired
+  too early. A small case: `schedule(0, 44)`, `clear()`, `schedule(0, 300)`, then drain and advance to tick 300.
+  - Affected: every version from 0.10.0, which added the class, to 1.14.0. The two methods involved are the same in
+    all of them; the failure was run on 1.14.0.
+  - Not affected: a wheel that is never cleared, or cleared only when empty. `TimerWheel` and `CoarseTimerWheel` do
+    not have this defect.
+  - In older versions: create a new wheel instead of calling `clear()`, or `cancel()` every pending timer before it.
+    Copy the ids first: `for (const id of [...wheel]) wheel.cancel(id)`; a `cancel()` inside `forEach` skips timers.
+  - Cause: `_linkTail` labelled the node before it tested whether the stored list tail was live. `clear()` leaves old
+    tails in place, and when the old tail was the node being moved, the node's own new label made it look live. The
+    label is now written last. See `LEDGER.md` B5 and ADR 0015 (both repository only).
+- `CoarseTimerWheel`: when a `drainDue` callback called `clear()` and then scheduled a timer, that timer could fire in
+  the same drain instead of after its delay. Example: at tick 64, `clear()` and `schedule(2, 64)` in the callback fired
+  timer 2 at once.
+  - Affected: every version from 1.6.0, which added the class, to 1.14.0, by reading; the failure was run on the 1.14.0
+    code. It needs a drain at a tick where a coarser level is due too (a multiple of 8), and a new timer that lands in
+    that level's due bucket: 1402 of the 1126400 pairs of old tick 1 to 1024 and new delay 1 to 1100.
+  - In older versions: after a callback has called `clear()`, schedule nothing until `drainDue` has returned.
+  - Cause: `drainDue` kept using the tick it read at the start. It now stops when a callback has reset the clock. See
+    `LEDGER.md` B6 and ADR 0022 (both repository only).
+
+### Tests
+
+- New `test/HierarchicalTimerWheelClear.test.js`: the case above and two larger ones, `clear()` inside a drain
+  callback, one case for each of the six ways a timer can move down a level, and a seeded random run against a plain
+  `Map` model. Every case runs in a child process with a time limit, so a hang is a failure. The old order of the two
+  steps is a must-fail control.
+- `npm run torture`: new lane `HierarchicalTimerWheel clear-cascade` (50 lanes, was 49). It pins how many moved timers
+  met their own stale tail, and fails on the old code at its first step.
+- New `test/CoarseTimerWheelClear.test.js`: directed cases, the full grid of the pairs above, and a seeded random run
+  against a plain `Map` model, with the old code as a must-fail control.
+- Bytecode budget: `CoarseTimerWheel.drainDue` 148 -> 163 (the new check). `HierarchicalTimerWheel._linkTail` stays at
+  147, and no other limit changes. The "o1" stamp moves 7fd5aa10 -> 6ea4a1c4.
+
 ## [1.14.0] - 2026-12-26
 
 Minor: new generators in `RandomSet`, `AliasTable` and `Reservoir` (a given seed draws a different sequence than in

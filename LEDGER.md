@@ -15,10 +15,10 @@ and `decisions/`; they are not copied here.
   build of the 1.14.0 sampler change (SAMPLER-1140); it was never committed or published. 4555bcfb is the build of that
   change with B2 fixed. 8c4ee075, also never committed, is the same code with one comment paragraph less. 86cbccd3 is the
   build with the B1 fix; 39837121 is the same code with other comments. 7fd5aa10 is 1.14.0: the code of 86cbccd3 with the
-  new `VERSION` string and other comments.
-- All counts here are garbage-collection counts, not timings. Hosts: node v26.8.2 and d8 (V8's shell) 15.7.37 with
-  pointer compression, darwin-arm64, 2026-12-23. The B1 fix was measured on 2026-12-25, also on node v22.23.5 and
-  v24.22.3.
+  new `VERSION` string and other comments. 6ea4a1c4 is 1.14.1.
+- Unless an entry says otherwise, counts here are garbage-collection counts, not timings. Hosts: node v26.8.2 and d8
+  (V8's shell) 15.7.37 with pointer compression, darwin-arm64, 2026-12-23. The B1 fix was measured on 2026-12-25, also
+  on node v22.23.5 and v24.22.3.
 
 ## How to add an entry
 
@@ -38,6 +38,10 @@ and `decisions/`; they are not copied here.
    small whole numbers only, it cannot see a key or a value that becomes a heap number. (B1, B3)
 7. A lane for a rare branch counts how often it reached that branch and pins the count exactly. (C2)
 8. A before / after probe prints, for each build, how many calls reached the state it measures. 0 hits = no verdict. (D3)
+9. Test whether a stored index is live before writing anything that test reads. After an O(1) `clear()` the stored
+   index can be the very node being written. (B5)
+10. After a user callback returns, re-read any state it can change, or test that it did not change. `clear()` is legal in a
+    drain callback. (B6)
 
 ## A. Refused or parked designs
 
@@ -326,6 +330,58 @@ and `decisions/`; they are not copied here.
   hardly any empty bucket, the WindowFoldUint32 lane pushes 16-bit masks, and the CoarseTimerWheel lane reads 0.
 - **Reopen only with:** still open. For shapes 1 to 3, a build that keeps ids of 2^31 and up and reads 0 under
   `--no-turbofan`; for the rest, a cause shown by changing only that code.
+
+### B5. HierarchicalTimerWheel hangs or loses a timer after clear() with timers pending (FIXED in 1.14.1)
+
+- **What happened:** after `clear()` with timers pending, a timer scheduled later that cascades to a finer level could
+  be linked to itself. `drainDue()` then never returned, or a timer never fired and stayed in `size`, or, rarely,
+  fired too early. Found by reading, while planning another change.
+- **Root cause:** `clear()` leaves every stored list tail in place. `_linkTail(j, list)` wrote `_listOf[j] = list`
+  before the test that decides whether the stored tail `t` is live (`t < _size && _listOf[t] === list`). When the
+  stale tail was `j` itself, the test read the label just written and passed. `schedule` never hits this, because
+  there `j === _size`; a cascade does, because it re-files a node that is already live. The label is now written last.
+- **Affected:** 0.10.0 (60218bf, the commit that added the class) to 1.14.0. `_linkTail` and `_cascade` are
+  byte-identical in every commit in that range that changes `O1.js` (38, compared by hash). Only 7fd5aa10 was run.
+- **Evidence:** `.handoff/maglev/raw/bugpar.log`, 2026-12-26, one run per case; the same results on Node 26.8.2 in
+  `.handoff/htw-1141/raw/rev-ab.log`. On 7fd5aa10 two cases still ran after 10 s, and one never fired timer 4 and ended
+  with size 1. The first schedule without `clear()` is correct. With the moved line all are correct.
+  20000 seeded random runs on 7fd5aa10 (with a loop guard added, so that a hang ends as an error): 1882 hang, 1664 lose
+  a timer and 2 fire one early (first fault per run, `.handoff/htw-1141/raw/cls.log`). An early one, replayed without
+  the guard, fires a timer due at 6718 at tick 3394. 6ea4a1c4 is correct in all 20000 (`cls2.log`, same folder).
+- **Why no gate saw it:** the older tests and the torture lane cleared a wheel and used it again, but none of them
+  reached a cascade onto a list whose stale tail was the moved node. No test counted that state.
+- **Checked for the same error, by reading:** the three wheels, `BucketQueue`, `FreqO1`, `CuckooMap`, `SparseSet` and
+  `RandomSet`. No other case. `TimerWheel` and `BucketQueue` also write the label first when they insert, but their
+  test is `h >= j`, which rejects the node itself; `CoarseTimerWheel` decides by an occupancy bit that `clear()`
+  zeroes.
+- **Law:** 9.
+- **Gate:** `test/HierarchicalTimerWheelClear.test.js`: each case in a child process with a time limit, the old order
+  as a must-fail control, and exact counts of the moved nodes that met their own stale tail. The torture lane
+  `HierarchicalTimerWheel clear-cascade` pins the same state and fails on 7fd5aa10 at step 1.
+- **Reopen only with:** a schedule on the fixed build that fires a timer at the wrong tick, twice or never.
+
+### B6. CoarseTimerWheel fires a timer too early after clear() inside a drain callback (FIXED in 1.14.1)
+
+- **What happened:** a `drainDue` callback that called `clear()` and then `schedule()` could see the new timer fire in the
+  same drain. At tick 64, `clear()` + `schedule(2, 64)` fired id 2 at once, at tick 0. Found by the reviewer of B5.
+- **Root cause:** `drainDue` reads `now` once and walks the levels from fine to coarse. `clear()` resets the clock to 0, but
+  the loop went on with the old tick and drained a coarser bucket that by then held the new timer. The loop now stops
+  when `_now` is no longer the tick it started with.
+- **Affected:** 1.6.0 to 1.14.0: the lines that read the tick and pick the bucket are in every commit in that range that
+  changes `O1.js`. Only the 1.14.0 code was run.
+- **Evidence:** `.handoff/htw-1141/raw/rev-ab.log`, Node 26.8.2, 2026-12-26, one run: 1402 of 1126400 pairs (old tick 1 to
+  1024, new delay 1 to 1100) fire early.
+- **Why it was missed:** the class sweep for B5 looked for a label written before its test. This is the other half of the
+  same event: a value read before a callback and used after it.
+- **Checked for the same error, by reading:** every method that calls user code. No other case in the wheels. `forEach` and
+  the iterators of `RingDeque`, `MonoDeque`, `MinStack`, `RingLog`, `WindowFold`, `WindowFoldUint32` and `Reservoir` read
+  their bounds once, so a `clear()` in the callback does not end the walk, and a push or pop there can show overwritten
+  values. A `CuckooMap.set` in a `forEach` callback that re-seeds the map can skip or repeat entries. None of this damages
+  the structure and no document promises more; it is not changed.
+- **Law:** 10.
+- **Gate:** `test/CoarseTimerWheelClear.test.js`: the grid reads 0 early fires, and a control without the new check reads
+  1402.
+- **Reopen only with:** a schedule on the fixed build that fires a timer before its delay has passed.
 
 ## C. Gates that had to be given teeth
 

@@ -131,3 +131,14 @@ binary, heap is chosen as the tougher, shallower, more cache-friendly rival.)
   `advance` / `has` / `clear` / `forEach` / `[Symbol.iterator]`, `size` / `capacity` /
   `universe` / `now`), plus a `maxDelay` getter (2^26 - 1); `forEach` yields
   `(id, expiry, wheel)` (expiry is the meaningful per-timer datum here).
+
+## Amendment 2026-12-26, for 1.14.1: the label is written last in `_linkTail`
+
+`clear()` stays O(1): it leaves stale heads and tails, and the cross-check
+`t < _size && _listOf[t] === list` rejects them. That argument needs one more rule, which the
+code broke from 0.10.0 to 1.14.0: the node being filed must not carry its new label yet when
+the check runs. In a cascade the node `j` is already live, so a stale tail equal to `j` passed
+the check on the label just written, and `j` was linked to itself. `drainDue` then never
+returned, or a timer was lost. `_linkTail` now writes `_listOf[j]` after the check and the
+links. No limit, cost or layout changes. `schedule` was never affected (there `j === _size`).
+LEDGER.md entry B5 has the evidence and the gates.

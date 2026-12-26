@@ -3,7 +3,7 @@
  * that doubles as a teachable textbook: each member solves a real problem AND
  * witnesses its constant on a host (the O(1) Witness -- see test/witness.mjs).
  *
- * v1.14.0 ships twenty-one members -- SparseSet, RingDeque, UnionFind, MonoDeque,
+ * v1.14.1 ships twenty-one members -- SparseSet, RingDeque, UnionFind, MonoDeque,
  * MinStack, RandomSet, FreqO1, BucketQueue, TimerWheel, HierarchicalTimerWheel,
  * RingLog, CuckooMap, SparseTable, BitSet, AliasTable, CoarseTimerWheel, WindowFold, RankSelect, EliasFano, Reservoir, and WindowFoldUint32 --
  * plus its `VERSION` const. The twenty-one are independent (no shared mutable module state),
@@ -20,7 +20,7 @@
  */
 
 /** Package version. One of the three version sites (package.json / VERSION / llms.txt). */
-export const VERSION = '1.14.0';
+export const VERSION = '1.14.1';
 
 /** Largest universe the Uint32 substrate + the (k >>> 0) key check can honor. */
 const MAX_UNIVERSE = 0x100000000; // 2^32
@@ -2862,12 +2862,13 @@ export class HierarchicalTimerWheel {
      * Append node j to the FIFO tail of flat list `list`, creating the list if empty.
      * The list is empty iff its stored tail is NIL / stale-beyond-live (`t >= _size`) or
      * points at a node re-used in a different list (`_listOf[t] !== list`) -- the same
-     * cross-check that voids stale heads after clear(). O(1).
+     * cross-check that voids stale heads after clear(). O(1). j is labeled LAST: in a cascade
+     * a stale tail left by clear() can be j itself, and an earlier label would make the test
+     * read j as a live tail (and link j to itself).
      * @private
      */
     _linkTail(j, list) {
         const t = this._tail[list];
-        this._listOf[j] = list;
         if (t >= this._size || this._listOf[t] !== list) {
             // empty list (NIL / stale): j is the sole node.
             this._head[list] = j;
@@ -2881,6 +2882,7 @@ export class HierarchicalTimerWheel {
             this._next[t] = j;
             this._tail[list] = j;
         }
+        this._listOf[j] = list;
     }
 
     /**
@@ -5058,8 +5060,8 @@ export class CoarseTimerWheel {
      * and DEFERS to a later drain), then head-drained (re-reading the head each step is robust
      * to a re-entrant cancel; the list only shrinks so it terminates). `_busy` is set across the
      * drain so a re-entrant advance() throws; a re-entrant clear() self-terminates via the
-     * `i >= _size || _bucketOf[i] !== DRAINING` guard. fn is user code -- the one documented
-     * alloc exception.
+     * `i >= _size || _bucketOf[i] !== DRAINING` guard. A timer scheduled after that clear()
+     * waits for its own tick. fn is user code -- the one documented alloc exception.
      *   - A callback that THROWS: the error propagates out of drainDue UNCHANGED (same value,
      *     same identity). The throwing timer was removed before fn ran, so it counts as FIRED.
      *     The un-fired remainder of the bucket being drained stays DUE: it is re-linked at the
@@ -5091,6 +5093,8 @@ export class CoarseTimerWheel {
                 if (now % g !== 0) break;
                 const bucket = Math.floor(now / g) % 64;
                 this._drainBucket(n * COARSEWHEEL_BUCKETS + bucket, fn);
+                // fn called clear(): the clock restarted, the old tick's coarser buckets are not due.
+                if (this._now !== now) break;
             }
         } finally {
             this._busy = wasBusy;

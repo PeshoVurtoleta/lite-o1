@@ -740,6 +740,61 @@ async function main() {
     };
     const htwtAllocRes = allocLane('HierarchicalTimerWheel throw', htwtStep, 20000);
 
+    // HierarchicalTimerWheel clear-cascade lane (HTW-1141): clear() with timers PENDING, then a cascade
+    // whose target list still holds the stale tail clear() left, and that tail IS the moved node j. An
+    // engine that labels j before the liveness test links j to itself there, and drainDue never returns.
+    // Each step starts on an empty wheel at tick 0: file id 1 (node 0) and id 2 (node 1) in the two
+    // target lists, clear() with both pending, then schedule both `base` ticks later, so they share one
+    // coarser list and one cascade moves both onto their own stale tails:
+    //   L1 step (15 of 16): base 2^8,  L1 -> L0 slot 5 and L1 -> L0 slot 9.
+    //   L2 step (1 of 16):  base 2^14, L2 -> L0 slot 5 and L2 -> L1 slot 1 (then L1 -> L0 slot 9).
+    // 1 of 16 because an L2 step walks 16649 ticks against 265. HTWC counts the nodes that met the
+    // stale tail (read before the cascade; the verdict pins the counts). The self-link check runs
+    // BEFORE any drain or second cascade, so a broken engine FAILS here and cannot hang. wtFn
+    // (disarmed) records the fires, so drainDue's call site keeps its target count.
+    const HTWC_ITERS = 20000;           // as the throw lanes: a scav window of 200000 steps sees a per-step box
+    const HTWC_L1_LIST = 256 + 1;        // level-1 slot 1 (flat list index)
+    const HTWC_L2_LIST = 320 + 1;        // level-2 slot 1
+    const HTWC = new Int32Array(4);      // [0] steps, [1] L1 -> L0 hits, [2] L2 -> L0 hits, [3] L2 -> L1 hits
+    const htwc = new HierarchicalTimerWheel(16, 16);
+    const htwcFail = (what) => {
+        throw new RangeError('[torture] HierarchicalTimerWheel clear-cascade: ' + what + ' at step ' + HTWC[0] +
+            ' tick ' + htwc.now + ' (fired ' + Array.from(WT.subarray(2, 2 + Math.min(WT[1], 6))).join(',') +
+            ' count ' + WT[1] + ', size ' + htwc.size + ', node 0 list ' + htwc._listOf[0] + ' next ' + htwc._next[0] +
+            ', node 1 list ' + htwc._listOf[1] + ' next ' + htwc._next[1] + ') -- after clear() with pending timers ' +
+            'each re-scheduled timer must fire exactly once, at its tick');
+    };
+    const htwcStep = () => {
+        const n = (HTWC[0] + 1) | 0;
+        HTWC[0] = n;
+        const deep = (n & 15) === 0;
+        const base = deep ? 16384 : 256;
+        const src = deep ? HTWC_L2_LIST : HTWC_L1_LIST;
+        const d2 = deep ? 256 + 9 : 9;
+        const list2 = deep ? HTWC_L1_LIST : 9;
+        htwc.schedule(1, 5);
+        htwc.schedule(2, d2);
+        htwc.clear();                    // both pending: _tail[5] = 0 and _tail[list2] = 1 go stale
+        htwc.schedule(1, base + 5);
+        htwc.schedule(2, base + d2);
+        const hit1 = htwc._tail[5] === 0 && htwc._listOf[0] === src ? 1 : 0;
+        const hit2 = htwc._tail[list2] === 1 && htwc._listOf[1] === src ? 1 : 0;
+        if (deep) { HTWC[2] += hit1; HTWC[3] += hit2; } else HTWC[1] += hit1 + hit2;
+        WT[0] = 0;
+        WT[1] = 0;
+        htwc.advance(base);              // the cascade under test
+        if (htwc._next[0] === 0 || htwc._next[1] === 1) htwcFail('a cascaded node is linked to itself');
+        if (htwc._listOf[0] !== 5 || htwc._listOf[1] !== list2) htwcFail('a cascaded node is in the wrong list');
+        htwc.advance(5);
+        htwc.drainDue(wtFn);
+        if (WT[1] !== 1 || WT[2] !== 1 || htwc.now !== base + 5 || htwc.size !== 1) htwcFail('id 1 did not fire once');
+        htwc.advance(d2 - 5);            // an L2 step cascades id 2 again on the way (L1 -> L0)
+        htwc.drainDue(wtFn);
+        if (WT[1] !== 2 || WT[3] !== 2 || htwc.now !== base + d2 || htwc.size !== 0) htwcFail('id 2 did not fire once');
+        htwc.clear();                    // empty: back to tick 0 for the next step
+    };
+    const htwcAllocRes = allocLane('HierarchicalTimerWheel clear-cascade', htwcStep, HTWC_ITERS);
+
     // RingLog hot path: a bounded resident log at STEADY FULL state -- each step pushes
     // one scrambled value (which overwrites the oldest and returns it) then reads the
     // oldest + newest + a get(i) snapshot. Prefilled to capacity, so EVERY push takes
@@ -1840,14 +1895,15 @@ async function main() {
     // SPEC-B1 T5: + 2 CuckooMap clear lanes (the common branch + the forced wrap) = 43.
     // SPEC-B8 T7: + 3 wheel throw lanes (TimerWheel / HierarchicalTimerWheel / CoarseTimerWheel throw) = 46.
     // SAMPLER-1140 T7: + 3 Reservoir.add lanes (second word, fill, seen 2^40) = 49.
-    let lanesOk = LANES.length === 49;
+    // HTW-1141 T3: + 1 HierarchicalTimerWheel clear-cascade lane = 50.
+    let lanesOk = LANES.length === 50;
     let laneGate = '';
     for (let li = 0; li < LANES.length; li++) {
         const l = LANES[li];
         if (!l.ok) lanesOk = false;
         laneGate += (li === 0 ? '' : ' ') + (l.bytes === null ? 'null' : l.bytes) + ' B/op (' + l.name + ')';
     }
-    if (LANES.length !== 49) console.error('  alloc lane count ' + LANES.length + ' (expected 49)');
+    if (LANES.length !== 50) console.error('  alloc lane count ' + LANES.length + ' (expected 50)');
     // Coverage floor pinned to the closed form: measureAllocs calls each step warmup (= iterations)
     // + 8 batches x iterations = 9 x iters times; checks per step: 7 relation / count lanes x 1
     // (iters 2000), prevSet 2^16 walk 2, lastSet 2^16 widths 1, 2^20+1 3, 2^21 2 (iters 100000).
@@ -1899,8 +1955,14 @@ async function main() {
     const rvBigOk = rvBigRun.same && rvBigRun.second === 0 && rvBig.seen === RV_BIG_N + RV_STEPS;
     const rvFillSeen = ((RV_STEPS - 1) % RV_K) + 1;
     const rvFillOk = rvFill._a === rvFill._a0 && rvFill._b === rvFill._b0 && rvFill.seen === rvFillSeen;
+    // HTW-1141 T3 pins (parent only): the lane ran (1 + 8) x 20000 = 180000 steps, 1 in 16 an L2 step
+    // (11250), and EVERY cascaded node met its own stale tail: 2 per L1 step, 1 + 1 per L2 step.
+    const HTWC_STEPS = (1 + 8) * HTWC_ITERS; // 180000
+    const HTWC_DEEP = HTWC_STEPS >> 4;       // 11250
+    const htwcOk = HTWC[0] === HTWC_STEPS && HTWC[1] === 2 * (HTWC_STEPS - HTWC_DEEP) && HTWC[2] === HTWC_DEEP &&
+        HTWC[3] === HTWC_DEEP && HTWC[1] === 337500 && HTWC_DEEP === 11250; // closed form AND literal
     const ok = report.ok && trackedOk && live === 0 && leaks.length === 0 &&
-        findings.length === 0 && lanesOk && scavOk && ufBadBranchOk && rsGapBranchOk && bitRetOk && rcRetOk && b6BranchOk && cuClrHitOk && cuClrEpochOk && rvWordOk && rvFillOk && rvBigOk && rsReseedOk && abOk;
+        findings.length === 0 && lanesOk && scavOk && ufBadBranchOk && rsGapBranchOk && bitRetOk && rcRetOk && b6BranchOk && htwcOk && cuClrHitOk && cuClrEpochOk && rvWordOk && rvFillOk && rvBigOk && rsReseedOk && abOk;
 
     console.log(
         'GATE leak=size ' + live + '/0 findings=' + findings.length +
@@ -1913,7 +1975,7 @@ async function main() {
         ' | bitRetGrowth=' + bitRetGrowth + ' B' +
         ' | rcRetGrowth=' + rcRetGrowth + ' B' +
         ' | ' + (ok ? 'ok' : 'FAIL') +
-        ' (tracked=' + trackedMid + ' sink=' + SINK + ' rlSink=' + rlSink + ' cuSink=' + cuSink + ' stSink=' + stSink + ' bsSink=' + bsSink + ' bhSink=' + bhSink + ' brSink=' + brSink + ' rcSink=' + rcSink + ' b6Hit=' + b6Hit + ' b6Miss=' + b6Miss + ' atSink=' + atSink + ' wfSink=' + wfSinkF[0] + ' wfMinSink=' + wfMinSinkF[0] + ' wfMinPreSink=' + wfMinPreSinkF[0] + ' rsRankSink=' + rsRankSink + ' rsSelSink=' + rsSelSink + ' rsGapSink=' + rsGapSink + ' efAccSink=' + efAccSink + ' efNextSink=' + efNextSink + ' rvAddSink=' + rvAddSink + ' rvGetSink=' + rvGetSink + ' rvWordSink=' + rvWordSink + ' rvWordSecond=' + rvWordRun.second + ' rvBigSink=' + rvBigSink + ' rvBigSecond=' + rvBigRun.second + ' wfuSink=' + wfuSink + ' ufBadHit=' + ufBadHit + ' ufBadMiss=' + ufBadMiss + ' cuClrHit=' + cuClrHit + ' cuWrapHit=' + cuWrapHit + ' cuClrEpoch=' + cuClrEpoch + ' abGrowth=' + abDelta + ')');
+        ' (tracked=' + trackedMid + ' sink=' + SINK + ' rlSink=' + rlSink + ' cuSink=' + cuSink + ' stSink=' + stSink + ' bsSink=' + bsSink + ' bhSink=' + bhSink + ' brSink=' + brSink + ' rcSink=' + rcSink + ' b6Hit=' + b6Hit + ' b6Miss=' + b6Miss + ' htwcHit=' + HTWC[1] + '/' + HTWC[2] + '/' + HTWC[3] + ' atSink=' + atSink + ' wfSink=' + wfSinkF[0] + ' wfMinSink=' + wfMinSinkF[0] + ' wfMinPreSink=' + wfMinPreSinkF[0] + ' rsRankSink=' + rsRankSink + ' rsSelSink=' + rsSelSink + ' rsGapSink=' + rsGapSink + ' efAccSink=' + efAccSink + ' efNextSink=' + efNextSink + ' rvAddSink=' + rvAddSink + ' rvGetSink=' + rvGetSink + ' rvWordSink=' + rvWordSink + ' rvWordSecond=' + rvWordRun.second + ' rvBigSink=' + rvBigSink + ' rvBigSecond=' + rvBigRun.second + ' wfuSink=' + wfuSink + ' ufBadHit=' + ufBadHit + ' ufBadMiss=' + ufBadMiss + ' cuClrHit=' + cuClrHit + ' cuWrapHit=' + cuWrapHit + ' cuClrEpoch=' + cuClrEpoch + ' abGrowth=' + abDelta + ')');
 
     if (!ok) {
         if (!trackedOk) console.error('  vacuous: tracker held ' + trackedMid + ' instances (expected > 0)');
@@ -1929,6 +1991,7 @@ async function main() {
         if (!bitRetOk) console.error('  retain ' + bitRetGrowth + ' B heap growth over 2e6 BitSet firstSet calls (>= 2^31 word); limit ' + (1 << 20) + ' B -- a firstSet must retain nothing');
         if (!rcRetOk) console.error('  retain ' + rcRetGrowth + ' B heap growth over 2e6 BitSet lastSet / prevSet calls (>= 2^31 word); limit ' + (1 << 20) + ' B -- the reverse cursor must retain nothing');
         if (!b6BranchOk) console.error('  BitSet B6a lane answers hit=' + b6Hit + ' miss=' + b6Miss + ' -- every relation / count / reverse-cursor step must match its closed form');
+        if (!htwcOk) console.error('  HierarchicalTimerWheel clear-cascade lane stale-tail hits steps=' + HTWC[0] + ' L1->L0=' + HTWC[1] + ' L2->L0=' + HTWC[2] + ' L2->L1=' + HTWC[3] + ' (expected 180000 / 337500 / 11250 / 11250) -- every cascaded node must meet its own stale tail');
         if (!cuClrHitOk || !cuClrEpochOk) console.error('  CuckooMap clear lanes hit=' + cuClrHit + ' wrapHit=' + cuWrapHit + ' epoch=' + cuClrEpoch + ' (expected ' + CU_CLR_EXPECT + ' / ' + CU_CLR_EXPECT + ' / ' + CU_CLR_EPOCH_EXPECT + ') -- every clear() must empty its map, bump the epoch once per clear modulo the 65535 wrap, and the forced wrap must restart at epoch 1');
         if (!rvWordOk) console.error('  Reservoir add second word lane: replay same=' + rvWordRun.same + ' second=' + rvWordRun.second + ' stored=' + rvWordRun.stored + ' (expected true / ' + RV_STEPS + ' / ' + RV_STEPS + ') seen=' + rvWord.seen + ' -- every step must draw the second word and store');
         if (!rvFillOk) console.error('  Reservoir add fill lane: words unmoved=' + (rvFill._a === rvFill._a0 && rvFill._b === rvFill._b0) + ' (expected true) seen=' + rvFill.seen + ' (expected ' + rvFillSeen + ') -- every step must take the n < k branch and draw nothing');

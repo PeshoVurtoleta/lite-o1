@@ -145,3 +145,12 @@ stays < 2^31 (SMI-safe), the TimerWheel `slots` / SparseTable `MAX_LEN` preceden
   start+gran) guarantee.
 
 MIT (c) Zahary Shinikchiev <shinikchiev@yahoo.com>
+
+## Amendment 2026-12-26, for 1.14.1: the drain stops when a callback resets the clock
+
+`drainDue` walks the due buckets from fine to coarse at the tick it was called on. `clear()` is
+legal in a callback and sets the clock to 0, but from 1.6.0 to 1.14.0 the walk went on with the
+old tick, so a timer scheduled after that `clear()` could fire in the same drain, before its
+delay. That broke "never early". The walk now ends as soon as `_now` differs from the tick it
+started with; only `clear()` can change it there, because `advance()` throws during a drain.
+LEDGER.md entry B6 has the evidence and the gate.
