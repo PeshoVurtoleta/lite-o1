@@ -5,7 +5,8 @@
  * the typed slot (this._val[i]) so the MIN/MAX select stays Float64 (no box of the kept accumulator).
  * This suite pins that the rewrite is behaviour-identical:
  *   1. refPush = the HEAD (before-A7, O1.js sha256/8 1379e8f8) push body VERBATIM, re-expressed over
- *      the instance's private fields + wf._cmb / _advance / _bad / _full / _seqOverflow, and applied
+ *      the instance's private fields + _advance / _bad / _full / _seqOverflow (the combine is this
+ *      file's own `cmb`, keyed by the public op), and applied
  *      to a TWIN instance of the SAME build (the only difference under test is the push body). On
  *      4 ops x 64 seeded traces x 3000 steps (push / evict / clear / query / forEach; fractions,
  *      +/-0, subnormals, +/-Infinity, ints, bad values NaN '1' Symbol 1n null) the live push and refPush must
@@ -15,7 +16,7 @@
  *   2. Per-op sha256 digests of the observed stream equal the pins cut on before-A7.
  *   3. Position ceiling: from _E = _F = _s = 2^53 - 3, three pushes succeed and the 4th is a
  *      RangeError on both; a FULL ring AT the ceiling reports _seqOverflow (not _full) on both.
- *   4. Must-fail controls (each must disagree with the live push >= 1 time): M1 _cmb(v, _bsum)
+ *   4. Must-fail controls (each must disagree with the live push >= 1 time): M1 cmb(v, _bsum)
  *      swapped (under MIN: +0 vs -0), M2 store to (E + 1) & mask, M3 full-check before the
  *      ceiling-check.
  *
@@ -64,13 +65,23 @@ const PINS = {
     PRODUCT: { sha: '62e5423543f4e840cebb6537d0b491c61a5d188491a298d76810f1de20fd98af', pushes: 96241, rejBad: 5789, rejFull: 5124, ok: 85328 },
 };
 
-// ---- the HEAD (before-A7) push body, verbatim (this -> wf) ----
+// Reference combine: the arms of the 1.14.1 WindowFold._cmb, keyed by the public `op`, so no private
+// combine method is needed. Left (older) OP right (newer).
+function cmb(op, x, y) {
+    if (op === 'SUM') return x + y;
+    if (op === 'MIN') return x < y ? x : y;
+    if (op === 'MAX') return x > y ? x : y;
+    if (op === 'PRODUCT') return x * y;
+    throw new Error('[WindowFoldPushParity] no reference combine for op ' + String(op));
+}
+
+// ---- the HEAD (before-A7) push body, verbatim (this -> wf, _cmb -> cmb) ----
 function refPush(wf, v) {
     if (typeof v !== 'number' || v !== v) return wf._bad(v); // v !== v -> NaN
     if (wf._E >= MAX_SEQ) return wf._seqOverflow();
     if (wf._E - wf._F === wf._cap) return wf._full();
     wf._val[wf._E & wf._mask] = v;
-    wf._bsum = wf._cmb(wf._bsum, v);
+    wf._bsum = cmb(wf.op, wf._bsum, v);
     wf._E++;
     wf._advance();
     return wf;
@@ -81,7 +92,7 @@ function mutM1(wf, v) {
     if (wf._E >= MAX_SEQ) return wf._seqOverflow();
     if (wf._E - wf._F === wf._cap) return wf._full();
     wf._val[wf._E & wf._mask] = v;
-    wf._bsum = wf._cmb(v, wf._bsum);
+    wf._bsum = cmb(wf.op, v, wf._bsum);
     wf._E++;
     wf._advance();
     return wf;
@@ -92,7 +103,7 @@ function mutM2(wf, v) {
     if (wf._E >= MAX_SEQ) return wf._seqOverflow();
     if (wf._E - wf._F === wf._cap) return wf._full();
     wf._val[(wf._E + 1) & wf._mask] = v;
-    wf._bsum = wf._cmb(wf._bsum, v);
+    wf._bsum = cmb(wf.op, wf._bsum, v);
     wf._E++;
     wf._advance();
     return wf;
@@ -103,7 +114,7 @@ function mutM3(wf, v) {
     if (wf._E - wf._F === wf._cap) return wf._full();
     if (wf._E >= MAX_SEQ) return wf._seqOverflow();
     wf._val[wf._E & wf._mask] = v;
-    wf._bsum = wf._cmb(wf._bsum, v);
+    wf._bsum = cmb(wf.op, wf._bsum, v);
     wf._E++;
     wf._advance();
     return wf;
@@ -169,8 +180,8 @@ function runOp(op, opIdx) {
         const m1 = new WindowFold(cap, op);
         const m2 = new WindowFold(cap, op);
         const m3 = new WindowFold(cap, op);
-        if (typeof live._cmb !== 'function' || typeof live._advance !== 'function') {
-            throw new Error('[WindowFoldPushParity] private _cmb/_advance missing (refPush needs them)');
+        if (typeof live._advance !== 'function' || live.op !== op) {
+            throw new Error('[WindowFoldPushParity] private _advance missing or op getter wrong (refPush needs both)');
         }
         for (let s = 0; s < STEPS; s++) {
             const a = rOp();
@@ -319,7 +330,7 @@ test('must-fail controls: M1 / M2 / M3 each disagree with the live push >= 1 tim
     const R = results();
     let m1 = 0, m2 = 0;
     for (const op of OPS) { m1 += R[op].mis.m1; m2 += R[op].mis.m2; }
-    assert.ok(m1 >= 1, 'M1 (_cmb operands swapped) never disagreed');
+    assert.ok(m1 >= 1, 'M1 (combine operands swapped) never disagreed');
     assert.ok(R.MIN.mis.m1 >= 1, 'M1 must disagree under MIN (+0 vs -0)');
     assert.ok(m2 >= 1, 'M2 (store to (E+1)&mask) never disagreed');
     // M3 is invisible below the ceiling (full + ceiling are exclusive on a 2^53 counter); it is the

@@ -2011,7 +2011,7 @@ Reservoir is the STREAMING uniform sampler (Algorithm R, due to Alan Waterman, d
 
 | Operation                    | Steady-state allocations |
 | ---------------------------- | ------------------------ |
-| `push(mask)`                 | **0** (append + a single ALU combine `|`/`&`/`^`, `>>> 0`-normalized, over recycled typed slots) |
+| `push(mask)`                 | **0** (append + a single ALU combine `|`/`&`/`^` on int32, over recycled typed slots) |
 | `evict()`                    | **0** (one de-amortized flip step, scalar + typed-slot work) |
 | `query()`                    | **0** (<= 2 combines; returns the unsigned uint32 aggregate) |
 | `op` / `size` / `capacity`   | **0** (O(1) getters) |
@@ -2047,7 +2047,7 @@ WindowFoldUint32 is the BITWISE / MASKING window engine -- the sibling `WindowFo
 
 ## Testing
 
-**1290 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
+**1334 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
 
 ```bash
 npm test           # node:test cases (contract + boundary + differential fuzz)
@@ -2063,6 +2063,11 @@ npm run budget     # bytecode-length gate per member (node v26.8.2 only; NOT par
 npm run bench:tiers # cache-tier curve (repo-only benchmark/CacheTier.mjs; REPORTED, gates nothing; NOT part of verify)
 npm run audit:import # import side-effect audit of O1.js (repo-only test/audit/import.mjs; backs `sideEffects: false`; DETERMINISTIC; NOT part of verify)
 ```
+
+`npm test` includes a Maglev gate (`test/WarmupMaglev.test.js`): on Node 24 and 26, under `--no-turbofan`, it gates
+the list-cursor loops of `BucketQueue`, `TimerWheel` and `CoarseTimerWheel`, the bit-word loops of `BitSet`,
+`RankSelect`, `EliasFano` and `CoarseTimerWheel`, the push loops of the two window folds and the XOR query loop of
+`WindowFoldUint32`.
 
 `budget` runs `bytecode-budget` from the devDependency `@zakkster/lite-utils` on one driver per member
 (`test/budget/<Member>.mjs`) against the maxima in `test/budget/limits.json`. The gated methods are each member's
@@ -2100,7 +2105,7 @@ verify).
 `torture` gates two allocation terms: retained bytes per op (0 B/op, with a fail-closed verdict -- a null /
 non-finite measurement, an unsettled run, or fewer than 2 of 8 measured batches fails) and transient allocation,
 counted as minor GCs in a `--scav-child` process with a 1 MB semi-space (the max over two back-to-back windows
-must be `<= 2`, with a box control that must read `>= 2`; 50 lanes; WindowFold's SUM lane is gated again after
+must be `<= 2`, with a box control that must read `>= 2`; 52 lanes; WindowFold's SUM lane is gated again after
 A6 and read 0 and 0 in 3 of 3 runs on node v26.8.2; the WindowFoldMinFracPre lane (MIN over pre-boxed fractional
 values) is gated since A7-WFP and read 0 and 0 in 3 of 3 runs (15-16 before the fix); the WindowFoldMinFrac lane
 (the step computes a fresh fractional double per call) is REPORTED, KNOWN CALL-BOUNDARY: 15-16 minor GCs per 1e6

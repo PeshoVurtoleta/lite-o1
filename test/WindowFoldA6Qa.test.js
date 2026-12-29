@@ -28,20 +28,30 @@ import { WindowFold, WindowFoldUint32 } from '../O1.js';
 const OPS = ['SUM', 'MIN', 'MAX', 'PRODUCT'];
 const IDENT = { SUM: 0, MIN: Infinity, MAX: -Infinity, PRODUCT: 1 };
 
-// pre-A6 (3b87af3 / 8a710fdb) query body, verbatim (this -> wf) -- the pre-A6 reference.
+// Reference combine: the arms of the 1.14.1 WindowFold._cmb, keyed by the public `op`, so no private
+// combine method is needed. Left (older) OP right (newer).
+function cmb(op, x, y) {
+    if (op === 'SUM') return x + y;
+    if (op === 'MIN') return x < y ? x : y;
+    if (op === 'MAX') return x > y ? x : y;
+    if (op === 'PRODUCT') return x * y;
+    throw new Error('[WindowFoldA6Qa] no reference combine for op ' + String(op));
+}
+
+// pre-A6 (3b87af3 / 8a710fdb) query body, verbatim (this -> wf, _cmb -> cmb) -- the pre-A6 reference.
 function refQuery(wf) {
     if (wf._F === wf._E) return wf._ident;
     const F = wf._F;
     if (wf._job === 1) {
         const f = F < wf._s ? wf._agg[F & wf._mask] : wf._ident;
-        return wf._cmb(wf._cmb(f, wf._aggMid), wf._bsum);
+        return cmb(wf.op, cmb(wf.op, f, wf._aggMid), wf._bsum);
     }
     if (wf._job === 2 && F === wf._p) {
         const f = F < wf._m ? wf._agg[F & wf._mask] : wf._ident;
-        return wf._cmb(wf._cmb(f, wf._aggS2), wf._bsum);
+        return cmb(wf.op, cmb(wf.op, f, wf._aggS2), wf._bsum);
     }
     const f = F < wf._s ? wf._agg[F & wf._mask] : wf._ident;
-    return wf._cmb(f, wf._bsum);
+    return cmb(wf.op, f, wf._bsum);
 }
 
 // TRUE definition: left fold of the live window (FIFO order) from the identity.

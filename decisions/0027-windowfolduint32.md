@@ -89,3 +89,14 @@ This ADR ships that member as the twenty-first and CLOSING member of lite-o1.
   0 B/op and blur the honesty story; a separate class is leaner (call 1/3).
 - **NAND / NOR, or int MIN/MAX in this member.** NAND/NOR are non-associative;
   int MIN/MAX belong on WindowFold's Float64 lane (call 3).
+
+## Amendment 2026-12-27 (MAGLEV)
+
+- The accumulators (`_bsum`, `_revAcc`, `_aggMid`, `_aggS2`) and the identity `_ident` are int32. Both columns stay
+  `Uint32Array`. `>>> 0` happens only at the returns of `query()`, the empty window included. This supersedes call 2's
+  "`>>> 0` normalize on the store/read boundary" and call 4's last sentence, "The internal `>>> 0` in the combine
+  normalizes the RESULT of a validated bitwise op back to unsigned for storage".
+- The accept rule of `push` is unchanged: the guard runs first, then `mask | 0` reads the checked uint32 as int32.
+- `_cmb` is gone; the combine is written in place (ADR 0023, amendment 2026-12-27).
+- Why: a uint32 of 2^31 or more can be a heap number in Maglev code on Node (`LEDGER.md` B4). No gain is claimed on
+  pointer-compressed V8.

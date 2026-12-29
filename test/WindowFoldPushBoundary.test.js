@@ -42,13 +42,23 @@ test('FIELDS guard: every compared field is a number on a fresh WindowFold', () 
 });
 const CEIL_ERR = 'RangeError: [lite-o1] WindowFold position ceiling 2^53 reached; call clear() to reuse';
 
-// ---- the HEAD (before-A7, 3f2411c) push body, verbatim (this -> wf) ----
+// Reference combine: the arms of the 1.14.1 WindowFold._cmb, keyed by the public `op`, so no private
+// combine method is needed. Left (older) OP right (newer).
+function cmb(op, x, y) {
+    if (op === 'SUM') return x + y;
+    if (op === 'MIN') return x < y ? x : y;
+    if (op === 'MAX') return x > y ? x : y;
+    if (op === 'PRODUCT') return x * y;
+    throw new Error('[WindowFoldPushBoundary] no reference combine for op ' + String(op));
+}
+
+// ---- the HEAD (before-A7, 3f2411c) push body, verbatim (this -> wf, _cmb -> cmb) ----
 function refPush(wf, v) {
     if (typeof v !== 'number' || v !== v) return wf._bad(v); // v !== v -> NaN
     if (wf._E >= MAX_SEQ) return wf._seqOverflow();
     if (wf._E - wf._F === wf._cap) return wf._full();
     wf._val[wf._E & wf._mask] = v;
-    wf._bsum = wf._cmb(wf._bsum, v);
+    wf._bsum = cmb(wf.op, wf._bsum, v);
     wf._E++;
     wf._advance();
     return wf;

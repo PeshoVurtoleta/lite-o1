@@ -196,6 +196,12 @@ level 64 / 80 B/op) while the forward mirror read 0.01-0.06 B/op. Existing bodie
 default-flag torture child BY DESIGN (the helpers inline there) and shows only in a scav child run with inlining
 off (REPORTED review probe: 14-15 and 91-92 scavenges vs 0 pristine); that probe is not a committed gate.
 
+Amendment 2026-12-27 (MAGLEV): `firstSet`, `nextSet` and `_firstWordFrom` are no longer byte-identical. A new helper,
+`_bitsetCtzAt(w, j)`, loads the word inside as int32, so no data word crosses that call; `popcount` and the remaining
+raw load in `_firstWordFrom` take the word `| 0`. Why: in Maglev code a raw uint32 word of 2^31 or more passed to a
+helper is a heap number (`LEDGER.md` B4). Bytecode: `firstSet` 53 -> 48, `nextSet` 148 -> 143, `popcount` 53 -> 56,
+`_firstWordFrom` 427 -> 400, `_bitsetCtzAt` 38. The `| 0` rule now holds for every site.
+
 ### The d8 decision (A3 "Extend now", 2026-12-06)
 
 `npm run torture:d8` gains a 'bitset' window that gives band-valued (>= 2^30) helper arguments at every summary

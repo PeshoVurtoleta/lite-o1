@@ -172,4 +172,23 @@ frozen name -> int enum) and `WINDOWFOLD_MAX_CAPACITY` (2^31, the ring ceiling).
   That is the caller's choice, by design, not a library item. The A6 line above that calls it
   "KNOWN A7-WFP, push-side" is history and superseded here.
 
+## Amendment 2026-12-27 (MAGLEV)
+
+- `_cmb` is gone. Every combine is written in place; the reverse and merge steps of `_advance` share ONE combine.
+  Superseded lines above:
+  - A6, "`_cmb` stays for `push` / `_advance`": it is deleted.
+  - A6, "Rejected (v3): inline the combine everywhere and delete `_cmb`": answered by the one shared combine. `_advance`
+    is 382 bytes of bytecode; two copies in place measured 463 (a probe build; the A6 figure, 465, was an estimate).
+    V8's limit for inlining one function is 460.
+  - A7-WFP, "`push` stays 149 B of bytecode": `push` is now 213.
+- Cause: in Maglev code a helper that stays a real call returns its double as a heap number. Node v26.8.2,
+  `--no-turbofan`, minor GCs per 1e6 calls: `push` read 45 to 108 across the four operators on 1.14.1 and 0 now, with
+  single windows of 1 (`LEDGER.md` B4).
+- Results and operand order are unchanged, so ties, -0 and NaN behave as before. Test:
+  `test/WindowFoldEngineParity.test.js`.
+- A `query()` result that is not a small integer is still one number per call when `query()` is a real call.
+- The combine bound (`test/WindowFoldCombineBound.test.js`) now counts operand coercions, so it sees a combine written
+  in place, and covers `query()`: push 2, evict 1, query 2.
+- The A7-WFP reload of `_val[i]` in `push()` stays.
+
 MIT (c) Zahary Shinikchiev <shinikchiev@yahoo.com>

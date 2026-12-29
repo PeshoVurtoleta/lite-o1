@@ -5,8 +5,9 @@
  * rare-branch _cmb calls stayed real calls under a megamorphic caller and boxed the idle
  * result). This suite pins that the rewrite is value-identical:
  *   1. refQuery = the HEAD (8a710fdb) query body VERBATIM, re-expressed over the instance's
- *      private fields + wf._cmb. On 4 ops x 64 seeded traces x 3000 steps (768,000 queries) the
- *      live query() must equal refQuery under Object.is on EVERY step (+0 / -0 / NaN distinct).
+ *      private fields + this file's own `cmb` (keyed by the public op). On 4 ops x 64 seeded
+ *      traces x 3000 steps (768,000 queries) the live query() must equal refQuery under
+ *      Object.is on EVERY step (+0 / -0 / NaN distinct).
  *   2. The sha256 of the live results (Float64Array, bit-exact; NaN canonicalized, -0 kept) and
  *      the exact branch hit counts (empty / job1 / job2 && F === p / idle) per op equal the
  *      pins cut on before-A6 (== HEAD).
@@ -47,20 +48,30 @@ const PINS = {
     PRODUCT: { sha: '8522d917b2a42c5f1a35f3aa912f188629f1d99b9395ce9cdc970bc0e80c3229', queries: 192000, empty: 37028, job1: 31402, job2p: 39995, idle: 83575 },
 };
 
-// HEAD query body, verbatim (this -> wf).
+// Reference combine: the arms of the 1.14.1 WindowFold._cmb, keyed by the public `op`, so no private
+// combine method is needed. Left (older) OP right (newer).
+function cmb(op, x, y) {
+    if (op === 'SUM') return x + y;
+    if (op === 'MIN') return x < y ? x : y;
+    if (op === 'MAX') return x > y ? x : y;
+    if (op === 'PRODUCT') return x * y;
+    throw new Error('[WindowFoldQueryParity] no reference combine for op ' + String(op));
+}
+
+// HEAD query body, verbatim (this -> wf, _cmb -> cmb).
 function refQuery(wf) {
     if (wf._F === wf._E) return wf._ident;
     const F = wf._F;
     if (wf._job === 1) {
         const f = F < wf._s ? wf._agg[F & wf._mask] : wf._ident;
-        return wf._cmb(wf._cmb(f, wf._aggMid), wf._bsum);
+        return cmb(wf.op, cmb(wf.op, f, wf._aggMid), wf._bsum);
     }
     if (wf._job === 2 && F === wf._p) {
         const f = F < wf._m ? wf._agg[F & wf._mask] : wf._ident;
-        return wf._cmb(wf._cmb(f, wf._aggS2), wf._bsum);
+        return cmb(wf.op, cmb(wf.op, f, wf._aggS2), wf._bsum);
     }
     const f = F < wf._s ? wf._agg[F & wf._mask] : wf._ident;
-    return wf._cmb(f, wf._bsum);
+    return cmb(wf.op, f, wf._bsum);
 }
 // M1: job1 reads _aggS2 instead of _aggMid.
 function refM1(wf) {
@@ -68,14 +79,14 @@ function refM1(wf) {
     const F = wf._F;
     if (wf._job === 1) {
         const f = F < wf._s ? wf._agg[F & wf._mask] : wf._ident;
-        return wf._cmb(wf._cmb(f, wf._aggS2), wf._bsum);
+        return cmb(wf.op, cmb(wf.op, f, wf._aggS2), wf._bsum);
     }
     if (wf._job === 2 && F === wf._p) {
         const f = F < wf._m ? wf._agg[F & wf._mask] : wf._ident;
-        return wf._cmb(wf._cmb(f, wf._aggS2), wf._bsum);
+        return cmb(wf.op, cmb(wf.op, f, wf._aggS2), wf._bsum);
     }
     const f = F < wf._s ? wf._agg[F & wf._mask] : wf._ident;
-    return wf._cmb(f, wf._bsum);
+    return cmb(wf.op, f, wf._bsum);
 }
 // M2: idle combine operands swapped.
 function refM2(wf) {
@@ -83,14 +94,14 @@ function refM2(wf) {
     const F = wf._F;
     if (wf._job === 1) {
         const f = F < wf._s ? wf._agg[F & wf._mask] : wf._ident;
-        return wf._cmb(wf._cmb(f, wf._aggMid), wf._bsum);
+        return cmb(wf.op, cmb(wf.op, f, wf._aggMid), wf._bsum);
     }
     if (wf._job === 2 && F === wf._p) {
         const f = F < wf._m ? wf._agg[F & wf._mask] : wf._ident;
-        return wf._cmb(wf._cmb(f, wf._aggS2), wf._bsum);
+        return cmb(wf.op, cmb(wf.op, f, wf._aggS2), wf._bsum);
     }
     const f = F < wf._s ? wf._agg[F & wf._mask] : wf._ident;
-    return wf._cmb(wf._bsum, f);
+    return cmb(wf.op, wf._bsum, f);
 }
 // M3: F === p dropped from the job2 test.
 function refM3(wf) {
@@ -98,15 +109,18 @@ function refM3(wf) {
     const F = wf._F;
     if (wf._job === 1) {
         const f = F < wf._s ? wf._agg[F & wf._mask] : wf._ident;
-        return wf._cmb(wf._cmb(f, wf._aggMid), wf._bsum);
+        return cmb(wf.op, cmb(wf.op, f, wf._aggMid), wf._bsum);
     }
     if (wf._job === 2) {
         const f = F < wf._m ? wf._agg[F & wf._mask] : wf._ident;
-        return wf._cmb(wf._cmb(f, wf._aggS2), wf._bsum);
+        return cmb(wf.op, cmb(wf.op, f, wf._aggS2), wf._bsum);
     }
     const f = F < wf._s ? wf._agg[F & wf._mask] : wf._ident;
-    return wf._cmb(f, wf._bsum);
+    return cmb(wf.op, f, wf._bsum);
 }
+// The private fields refQuery reads: a renamed one must stop the run, not read undefined.
+const REF_FIELDS = ['_ident', '_F', '_E', '_s', '_m', '_p', '_job', '_mask', '_bsum', '_aggMid', '_aggS2'];
+
 // Branch the HEAD body takes: 0 empty, 1 job1, 2 job2 && F === p, 3 idle (incl. merge past F).
 function branchOf(wf) {
     if (wf._F === wf._E) return 0;
@@ -135,7 +149,8 @@ function runOp(op, opIdx) {
     for (let t = 0; t < TRACES; t++) {
         const r = rng(0x9E3779B1 ^ (opIdx * 1000003 + t * 7919));
         const wf = new WindowFold(CAPS[t % CAPS.length], op);
-        if (typeof wf._cmb !== 'function') throw new Error('[WindowFoldQueryParity] wf._cmb missing (refQuery needs it)');
+        for (const f of REF_FIELDS) if (typeof wf[f] !== 'number') throw new Error('[WindowFoldQueryParity] wf.' + f + ' is not a number (refQuery needs it)');
+        if (!(wf._agg instanceof Float64Array) || wf.op !== op) throw new Error('[WindowFoldQueryParity] wf._agg / wf.op missing (refQuery needs them)');
         for (let s = 0; s < STEPS; s++) {
             const a = r();
             if (a < 0.02) wf.clear();

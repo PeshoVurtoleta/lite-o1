@@ -1818,13 +1818,15 @@ export class BucketQueue {
     peekMin() {
         if (this._n === 0) return undefined;
         let c = this._cur;
-        let h = this._bHead[c];
         // Advance over empty buckets. A bucket is empty iff its head is not a live
         // node at priority c (NIL / stale-beyond-live via `h >= _n`, or stale-wrong-
         // priority via `_prio[h] !== c`). _n > 0 guarantees the loop terminates.
-        while (h >= this._n || this._prio[h] !== c) { c++; h = this._bHead[c]; }
-        this._cur = c;
-        return this._dense[h];
+        // `h` is read inside each step, once per bucket: carried from step to step, a
+        // head that can be 0xFFFFFFFF (NIL) is a heap number in Maglev code.
+        for (;; c++) {
+            const h = this._bHead[c];
+            if (h < this._n && this._prio[h] === c) { this._cur = c; return this._dense[h]; }
+        }
     }
 
     /**
@@ -1837,11 +1839,12 @@ export class BucketQueue {
      */
     extractMin() {
         if (this._n === 0) return undefined;
-        let c = this._cur;
-        let h = this._bHead[c];
-        while (h >= this._n || this._prio[h] !== c) { c++; h = this._bHead[c]; }
+        let c = this._cur, victim;
+        for (;; c++) {                       // the head is read per step, as in peekMin
+            const h = this._bHead[c];
+            if (h < this._n && this._prio[h] === c) { victim = h; break; } // FIFO oldest node in the min bucket
+        }
         this._cur = c;
-        const victim = h;                    // FIFO oldest node in the min bucket
         const key = this._dense[victim];
         // Unlink victim (the head) from bucket c.
         const nx = this._nk[victim];
@@ -2224,9 +2227,13 @@ export class TimerWheel {
         if (dh !== TW_NIL && dh < this._size && this._slotOf[dh] === draining) return this._drainBusy();
         // Move the due list into the DRAINING identity + relabel each node (O(due)), so the
         // REAL slot goes empty and re-entrant schedules during fn defer to a later drain.
-        for (let n = h; n !== TW_NIL; n = this._next[n]) this._slotOf[n] = draining;
+        // The walk ends at the stored tail, not at NIL: a cursor that ends at 0xFFFFFFFF is a
+        // heap number in Maglev code. The slot is live here, so its head and tail are the two
+        // ends of one chain; a wrong tail would make this loop endless.
+        const z = this._sTail[slot];
+        for (let n = h; ; n = this._next[n]) { this._slotOf[n] = draining; if (n === z) break; }
         this._sHead[draining] = h;
-        this._sTail[draining] = this._sTail[slot];
+        this._sTail[draining] = z;
         this._sHead[slot] = TW_NIL;
         this._sTail[slot] = TW_NIL;
         // Head-drain the DRAINING list. Re-reading the head each step is robust to a
@@ -2456,7 +2463,8 @@ export class TimerWheel {
         const t = this._sTail[draining];
         const rh = this._sHead[slot];
         const live = rh < size && this._slotOf[rh] === slot;
-        for (let n = h; n !== TW_NIL; n = this._next[n]) this._slotOf[n] = slot;
+        // Ends at the DRAINING tail, not at NIL (see the relabel walk of the drain).
+        for (let n = h; ; n = this._next[n]) { this._slotOf[n] = slot; if (n === t) break; }
         if (live) { this._next[t] = rh; this._prev[rh] = t; } else this._sTail[slot] = t;
         this._sHead[slot] = h;
         this._sHead[draining] = TW_NIL;
@@ -3866,6 +3874,15 @@ function _bitsetCtz32(x) {
     return 31 - Math.clz32(x & -x);
 }
 
+/**
+ * _bitsetCtz32 of the NONZERO word w[j]. The load sits inside, as int32: a raw uint32 word of 2^31 or more
+ * that crosses a call is a heap number in Maglev code.
+ */
+function _bitsetCtzAt(w, j) {
+    const x = w[j] | 0;
+    return 31 - Math.clz32(x & -x);
+}
+
 /** Index of the HIGHEST set bit of a NONZERO int32 / uint32 (the reverse-cursor twin of _bitsetCtz32). */
 function _bitsetMsb32(x) {
     // Callers pass int32-aliased masks (w | 0) so x stays a Smi on Node; clz32 applies ToUint32: exact.
@@ -4045,8 +4062,7 @@ export class BitSet {
     firstSet() {
         const j = this._firstWordFrom(0);
         if (j < 0) return -1;
-        const raw = this._w[j];
-        return (j << 5) + _bitsetCtz32(raw);
+        return (j << 5) + _bitsetCtzAt(this._w, j);
     }
 
     /**
@@ -4066,7 +4082,7 @@ export class BitSet {
         if (word !== 0) return (iw << 5) + _bitsetCtz32(word);
         const j = this._firstWordFrom(iw + 1);
         if (j < 0) return -1;
-        return (j << 5) + _bitsetCtz32(this._w[j]);
+        return (j << 5) + _bitsetCtzAt(this._w, j);
     }
 
     /**
@@ -4327,7 +4343,7 @@ export class BitSet {
     popcount() {
         const w = this._w;
         let c = 0;
-        for (let i = 0; i < w.length; i++) c += _bitsetPopcount32(w[i]);
+        for (let i = 0; i < w.length; i++) c += _bitsetPopcount32(w[i] | 0);
         return c;
     }
 
@@ -4419,7 +4435,7 @@ export class BitSet {
             const word2 = s2[i2] & (0xFFFFFFFF << (bit1 + 1));
             if (word2 !== 0) {
                 const ni1 = (i2 << 5) + _bitsetCtz32(word2);
-                return (ni1 << 5) + _bitsetCtz32(s1[ni1]);
+                return (ni1 << 5) + _bitsetCtzAt(s1, ni1);
             }
         }
         // Climb via _s3: the next non-empty _s2 word strictly above i2 within its _s3 word.
@@ -4429,17 +4445,17 @@ export class BitSet {
             const word3 = s3[i3] & (0xFFFFFFFF << (bit2 + 1));
             if (word3 !== 0) {
                 const ni2 = (i3 << 5) + _bitsetCtz32(word3);
-                const ni1 = (ni2 << 5) + _bitsetCtz32(s2[ni2]);
-                return (ni1 << 5) + _bitsetCtz32(s1[ni1]);
+                const ni1 = (ni2 << 5) + _bitsetCtzAt(s2, ni2);
+                return (ni1 << 5) + _bitsetCtzAt(s1, ni1);
             }
         }
         // Top: scan the remaining _s3 words (<= 32 total, so this stays a FIXED bounded scan).
         for (let t = i3 + 1; t < s3.length; t++) {
-            const word3 = s3[t];
+            const word3 = s3[t] | 0;
             if (word3 !== 0) {
                 const ni2 = (t << 5) + _bitsetCtz32(word3);
-                const ni1 = (ni2 << 5) + _bitsetCtz32(s2[ni2]);
-                return (ni1 << 5) + _bitsetCtz32(s1[ni1]);
+                const ni1 = (ni2 << 5) + _bitsetCtzAt(s2, ni2);
+                return (ni1 << 5) + _bitsetCtzAt(s1, ni1);
             }
         }
         return -1;
@@ -5177,8 +5193,8 @@ export class CoarseTimerWheel {
         let best = -1;
         for (let n = 0; n < COARSEWHEEL_LEVELS; n++) {
             const wi = n << 1;                 // two words per level
-            const lo = bits[wi];
-            const hi = bits[wi + 1];
+            const lo = bits[wi] | 0;           // int32: both words cross a call
+            const hi = bits[wi + 1] | 0;
             if (lo === 0 && hi === 0) continue;
             const g = 1 << (3 * n);
             const clockNow = Math.floor(now / g);
@@ -5243,9 +5259,13 @@ export class CoarseTimerWheel {
         const dh = this._head[draining];
         if (dh !== COARSEWHEEL_NIL && dh < this._size && this._bucketOf[dh] === draining) return this._drainBusy();
         const h = this._head[flat];
-        for (let n = h; n !== COARSEWHEEL_NIL; n = this._next[n]) this._bucketOf[n] = draining;
+        // The walk ends at the stored tail, not at NIL: a cursor that ends at 0xFFFFFFFF is a
+        // heap number in Maglev code. The bucket's bit is set here, so its head and tail are the
+        // two ends of one chain; a wrong tail would make this loop endless.
+        const z = this._tail[flat];
+        for (let n = h; ; n = this._next[n]) { this._bucketOf[n] = draining; if (n === z) break; }
         this._head[draining] = h;
-        this._tail[draining] = this._tail[flat];
+        this._tail[draining] = z;
         this._bits[wi] &= ~mask;               // real bucket goes empty
         this._head[flat] = COARSEWHEEL_NIL;
         this._tail[flat] = COARSEWHEEL_NIL;
@@ -5347,7 +5367,8 @@ export class CoarseTimerWheel {
         const m = 1 << (flat & 31);
         const rh = this._head[flat];
         const live = (this._bits[wi] & m) !== 0;
-        for (let n = h; n !== COARSEWHEEL_NIL; n = this._next[n]) this._bucketOf[n] = flat;
+        // Ends at the DRAINING tail, not at NIL (see the relabel walk of the drain).
+        for (let n = h; ; n = this._next[n]) { this._bucketOf[n] = flat; if (n === t) break; }
         if (live) { this._next[t] = rh; this._prev[rh] = t; } else this._tail[flat] = t;
         this._head[flat] = h;
         this._bits[wi] |= m;
@@ -5416,7 +5437,8 @@ const WINDOWFOLD_MAX_CAPACITY = 0x80000000; // 2^31
  *
  * OPERATOR (frozen at construction, the MonoDeque `kind` pattern). `op` is one of the four names
  * 'SUM' | 'MIN' | 'MAX' | 'PRODUCT', validated fail-closed and cached as the int `_op` (0..3) that
- * drives a SWITCH-FREE combine (`_cmb` -- an int branch, no operator-string test, no lambda). The
+ * drives a SWITCH-FREE combine, written in place at each site as an int branch on `_op` (no
+ * operator-string test, no lambda, no helper call), always as older OP newer. The
  * identity (0 / +Infinity / -Infinity / 1) is cached as `_ident` and returned verbatim by query()
  * on an EMPTY window -- `null` is not zero: an empty SUM window IS 0, an empty MIN window IS
  * +Infinity, never undefined.
@@ -5497,25 +5519,13 @@ export class WindowFold {
     get capacity() { return this._cap; }
 
     /**
-     * The frozen operator's combine, driven by the ctor-cached `_op` int (switch-free: an int
-     * branch, no operator-string test, no lambda). Left(older) OP right(newer); associativity makes
-     * the fold order-independent. @private
-     */
-    _cmb(x, y) {
-        const op = this._op;
-        if (op === 0) return x + y;              // SUM
-        if (op === 1) return x < y ? x : y;      // MIN
-        if (op === 2) return x > y ? x : y;      // MAX
-        return x * y;                            // PRODUCT
-    }
-
-    /**
      * The current window aggregate. O(1) WORST-CASE (<= 2 combines), zero-alloc. Returns the
      * operator IDENTITY on an EMPTY window -- NEVER undefined, NEVER throws. During a de-amortized
      * flip the window reads at most three stored aggregates (old-front top + a frozen middle + the
      * back sum); idle / merge read `_agg[F]` (the whole front) + the back sum.
-     * Why the combine is inline, not `_cmb`: the rare reverse / merge `_cmb` calls fall below V8's
-     * min_inlining_frequency, stay real calls, and their boxed double return merged into the idle return.
+     * Why the combine is in place, not a helper: a helper called from the rare reverse / merge branch falls
+     * below V8's min_inlining_frequency, stays a real call, and its boxed double return merges into the
+     * idle return.
      * Residual: a non-Smi result still boxes once per call when query() itself is not inlined.
      * @returns {number}
      */
@@ -5530,13 +5540,13 @@ export class WindowFold {
             const one = job === 1;
             x = F < (one ? this._s : this._m) ? this._agg[F & this._mask] : this._ident;
             const y = one ? this._aggMid : this._aggS2;
-            x = op === 0 ? x + y : op === 1 ? (x < y ? x : y) : op === 2 ? (x > y ? x : y) : x * y;
+            x = op === 0 ? x + y : op === 1 ? (x < y ? x : y) : op === 2 ? (x > y ? x : y) : x * y; // SUM, MIN, MAX, PRODUCT
         } else {
             // idle, or merge past F: agg[F] is rel s = the whole front aggregate.
             x = F < this._s ? this._agg[F & this._mask] : this._ident;
         }
         const y = this._bsum;
-        return op === 0 ? x + y : op === 1 ? (x < y ? x : y) : op === 2 ? (x > y ? x : y) : x * y;
+        return op === 0 ? x + y : op === 1 ? (x < y ? x : y) : op === 2 ? (x > y ? x : y) : x * y; // SUM, MIN, MAX, PRODUCT
     }
 
     /**
@@ -5545,8 +5555,8 @@ export class WindowFold {
      * so a Symbol / BigInt never reaches the arithmetic. Fails closed, ALL guards preceding every
      * store (a byte-identical no-op on any reject): a non-clean value throws via _bad; a position
      * counter that would reach 2^53 throws via _seqOverflow; a FULL ring throws via _full.
-     * _cmb reads v back from the Float64Array slot: the typed load keeps its result Float64 (a tagged
-     * argument made the phi tagged: a HeapNumber per push when MIN / MAX kept the accumulator, and per
+     * The combine reads v back from the Float64Array slot: the typed load keeps its result Float64 (the tagged
+     * parameter made the phi tagged: a HeapNumber per push when MIN / MAX kept the accumulator, and per
      * non-Smi SUM / PRODUCT result when push's code was shared across ops). A non-Smi v the caller computes fresh still
      * boxes at the call site when push is not inlined into its caller (the caller's choice).
      * @param {number} v  a clean number (not NaN; +/-Infinity accepted)
@@ -5559,7 +5569,8 @@ export class WindowFold {
         if (E - this._F === this._cap) return this._full();
         const i = E & this._mask;
         this._val[i] = v;
-        this._bsum = this._cmb(this._bsum, this._val[i]);
+        const op = this._op, x = this._bsum, y = this._val[i];
+        this._bsum = op === 0 ? x + y : op === 1 ? (x < y ? x : y) : op === 2 ? (x > y ? x : y) : x * y; // SUM, MIN, MAX, PRODUCT
         this._E = E + 1;
         this._advance();
         return this;
@@ -5610,19 +5621,28 @@ export class WindowFold {
                 this._job = 1;
             }
         }
-        if (this._job === 1) {
-            // REVERSE: rebuild [s, e0) right-to-left into suffix aggregates, one element per step.
-            const c = this._c;
-            this._revAcc = this._cmb(this._val[c & mask], this._revAcc);
-            this._agg[c & mask] = this._revAcc;
-            this._c = c - 1;
-            if (this._c < this._s) this._finishReverse();
-        } else if (this._job === 2) {
-            // MERGE: fold the old front's aggregates into the new right boundary, one per step.
-            const p = this._p;
-            this._agg[p & mask] = this._cmb(this._agg[p & mask], this._aggS2);
-            this._p = p + 1;
-            if (this._p >= this._m) this._job = 0;
+        // One step of either phase, one element per step, through ONE shared combine x OP y:
+        // REVERSE rebuilds [s, e0) right-to-left into suffix aggregates: x = the element, y = _revAcc.
+        // MERGE folds the old front's aggregates into the new right boundary: x = _agg[p], y = _aggS2.
+        // Why one copy, in place: two copies are over V8's 460-byte limit for inlining one function
+        // (ADR 0023), and a helper that stays a real call returns its double as a heap number in Maglev code.
+        const job = this._job;               // read once: _finishReverse changes it
+        if (job !== 0) {
+            const rev = job === 1;
+            const k = rev ? this._c : this._p;
+            const i = k & mask;
+            const x = (rev ? this._val[i] : this._agg[i]), y = rev ? this._revAcc : this._aggS2;
+            const op = this._op;
+            const a = op === 0 ? x + y : op === 1 ? (x < y ? x : y) : op === 2 ? (x > y ? x : y) : x * y; // SUM, MIN, MAX, PRODUCT
+            this._agg[i] = a;
+            if (rev) {
+                this._revAcc = a;
+                this._c = k - 1;
+                if (k - 1 < this._s) this._finishReverse();
+            } else {
+                this._p = k + 1;
+                if (k + 1 >= this._m) this._job = 0;
+            }
         }
         // an evict may have drained the old front while merging -> promote to a single stack.
         if (this._job === 2 && this._F >= this._m) this._job = 0;
@@ -5840,7 +5860,7 @@ export class RankSelect {
                 const ws = block << 4;              // first word of this basic block
                 const we = (ws + 16) < W ? (ws + 16) : W;
                 let bc = 0;
-                for (let w = ws; w < we; w++) bc += _rsPopcount32(words[w]);
+                for (let w = ws; w < we; w++) bc += _rsPopcount32(words[w] | 0);
                 if (bb === 0) c0 = bc; else if (bb === 1) c1 = bc; else if (bb === 2) c2 = bc;
                 cum += bc;
             }
@@ -5863,7 +5883,7 @@ export class RankSelect {
             const ws = block << 4;
             const we = (ws + 16) < W ? (ws + 16) : W;
             let bc = 0;
-            for (let w = ws; w < we; w++) bc += _rsPopcount32(words[w]);
+            for (let w = ws; w < we; w++) bc += _rsPopcount32(words[w] | 0);
             const blockStart = block << 9;          // block * 512
             const blockEnd = blockStart + 512;
             const realBits = (blockEnd < nbits ? blockEnd : nbits) - blockStart; // real bits in this block
@@ -5927,7 +5947,7 @@ export class RankSelect {
         if (wl >= 3) r += (p >>> 20) & 1023;
         // On-the-fly L3: popcount the full words before `word` within its 512-bit basic block.
         const blockStartWord = (i >>> 9) << 4;
-        for (let j = blockStartWord; j < word; j++) r += _rsPopcount32(w[j]);
+        for (let j = blockStartWord; j < word; j++) r += _rsPopcount32(w[j] | 0);
         if (bitOff !== 0) r += _rsPopcount32(w[word] & (((1 << bitOff) >>> 0) - 1));
         return r;
     }
@@ -5991,8 +6011,8 @@ export class RankSelect {
         let wi = block << 4;
         const end = (wi + 16) < W ? (wi + 16) : W;
         for (; wi < end; wi++) {
-            const pc = _rsPopcount32(w[wi]);
-            if (rem < pc) return (wi << 5) + _rsSelectInWord(w[wi], rem);
+            const pc = _rsPopcount32(w[wi] | 0);
+            if (rem < pc) return (wi << 5) + _rsSelectInWord(w[wi] | 0, rem);
             rem -= pc;
         }
         return -1; // unreachable while the directory invariants hold
@@ -6065,7 +6085,7 @@ export class RankSelect {
     forEach(fn) {
         const w = this._w, W = w.length;
         for (let wi = 0; wi < W; wi++) {
-            let x = w[wi];
+            let x = w[wi] | 0;
             const base = wi << 5;
             while (x !== 0) {
                 fn(base + _rsCtz32(x), this);
@@ -6082,7 +6102,7 @@ export class RankSelect {
     *[Symbol.iterator]() {
         const w = this._w, W = w.length;
         for (let wi = 0; wi < W; wi++) {
-            let x = w[wi];
+            let x = w[wi] | 0;
             const base = wi << 5;
             while (x !== 0) {
                 yield base + _rsCtz32(x);
@@ -6569,7 +6589,10 @@ export class Reservoir {
  */
 const WINDOWFOLDU32_OPS = { OR: 0, AND: 1, XOR: 2 };
 
-/** Per-op identity, indexed by the frozen `_op` int. Returned verbatim by query() on an empty window. */
+/**
+ * Per-op identity as a uint32, indexed by the frozen `_op` int: what query() returns on an empty window.
+ * The ctor caches it as int32 (AND: -1).
+ */
 const WINDOWFOLDU32_IDENT = [0, 0xFFFFFFFF, 0];
 
 /** Largest element count a WindowFoldUint32 ring can honor (2^31 slots per column; identical to MAX_CAPACITY). */
@@ -6586,7 +6609,7 @@ const WINDOWFOLDU32_MAX_CAPACITY = 0x80000000; // 2^31
  * (parity) -- over 32-bit register masks. A Float64 aggregate lane cannot HONESTLY carry 32-bit
  * `& | ^`: JS bitwise ops coerce their operands to a SIGNED 32-bit int, and AND's all-ones identity
  * (0xFFFFFFFF) has no clean Float64 form. Register width forces a separate typed member -- the two
- * lanes are `Uint32Array` and the combine is bitwise, normalized back to UNSIGNED with `>>> 0`.
+ * lanes are `Uint32Array`, the combine is bitwise on int32, and query() returns it UNSIGNED (`>>> 0`).
  *
  * MODEL (DABA-Lite -- IDENTICAL to WindowFold's de-amortized banker's two-stacks; see that class for
  * the full narrative). The window is two logical stacks over the ring at monotone logical positions
@@ -6599,20 +6622,22 @@ const WINDOWFOLDU32_MAX_CAPACITY = 0x80000000; // 2^31
  *
  * OPERATOR (frozen at construction, the WindowFold `kind` pattern). `op` is one of the three names
  * 'OR' | 'AND' | 'XOR', validated fail-closed and cached as the int `_op` (0..2) that drives a
- * SWITCH-FREE combine (`_cmb` -- an int branch, no operator-string test, no lambda). Each combine
- * result is normalized with `>>> 0` so the SIGNED int32 that a JS bitwise op yields is stored /
- * returned as an UNSIGNED uint32. The identity (0 / 0xFFFFFFFF / 0) is cached as `_ident` and
- * returned verbatim by query() on an EMPTY window -- `null` is not zero: an empty AND window IS
- * 0xFFFFFFFF (all ones), an empty OR / XOR window IS 0, never undefined.
+ * SWITCH-FREE combine, written in place at each site as an int branch on `_op` (no operator-string
+ * test, no lambda, no helper call). The accumulators (`_bsum`, `_revAcc`, `_aggMid`, `_aggS2`) and
+ * the identity `_ident` hold the SIGNED int32 that a JS bitwise op yields; a store into a column
+ * keeps the same 32 bits as a uint32. The fold is turned back into a uint32 (`>>> 0`) only at the
+ * returns of query(), the empty window included. The identity query() returns on an EMPTY window is
+ * 0 / 0xFFFFFFFF / 0 -- `null` is not zero: an empty AND window IS 0xFFFFFFFF (all ones; `_ident`
+ * holds it as -1), an empty OR / XOR window IS 0, never undefined.
  *
  * VALUE CONTRACT (STRICT, fail-closed, NO coercion). A pushed mask must satisfy the family's
  * canonical inline uint32 guard `typeof mask === 'number' && (mask >>> 0) === mask`, which runs
  * typeof-FIRST so a Symbol / BigInt never reaches the coercion. It rejects a non-number, NaN, a
  * float (1.5), a NEGATIVE (-1 is NOT accepted as all-ones -- pass 0xFFFFFFFF explicitly), and any
  * value >= 2^32 (a 53-bit compound integer like 0x100000001) -- ALL throw `[lite-o1]` as a
- * byte-identical no-op (`-0` passes as 0). The input is NEVER coerced via `>>> 0`; that would
- * silently truncate a compound integer and corrupt the aggregate, the fail-open the law forbids. The
- * `>>> 0` inside `_cmb` is on the RESULT of an already-validated combine, not input coercion.
+ * byte-identical no-op (`-0` passes as 0). The input is NEVER coerced to make it acceptable; that
+ * would silently truncate a compound integer and corrupt the aggregate, the fail-open the law forbids.
+ * The `mask | 0` in push runs AFTER the guard, on a checked uint32: the same 32 bits, read as int32.
  *
  * Fail closed, mirroring the suite: `push` on a FULL ring throws `[lite-o1]` as a BYTE-IDENTICAL
  * no-op (every guard precedes the first store); a non-clean mask throws `[lite-o1]`; the monotone
@@ -6649,7 +6674,7 @@ export class WindowFoldUint32 {
         this._mask = cap - 1;                // wrap mask: (pos & MASK) is the physical slot
         this._op = opId;                     // frozen operator int (0 OR / 1 AND / 2 XOR)
         this._opName = op;                   // frozen operator name (for the `op` getter)
-        this._ident = WINDOWFOLDU32_IDENT[opId];// operator identity (empty-window query result)
+        this._ident = WINDOWFOLDU32_IDENT[opId] | 0;// operator identity as int32 (AND: -1; query() returns it >>> 0)
         // ---- DABA-Lite state (monotone logical positions; ring-indexed by & MASK) ----
         this._F = 0;                         // front position (next to evict)
         this._E = 0;                         // end position (next push slot); size = _E - _F
@@ -6677,40 +6702,31 @@ export class WindowFoldUint32 {
     get capacity() { return this._cap; }
 
     /**
-     * The frozen operator's combine, driven by the ctor-cached `_op` int (switch-free: an int branch,
-     * no operator-string test, no lambda). `>>> 0` normalizes the SIGNED int32 a JS bitwise op yields
-     * back to an UNSIGNED uint32 before it is stored / returned -- it is NOT input coercion. @private
-     */
-    _cmb(x, y) {
-        const op = this._op;
-        if (op === 0) return (x | y) >>> 0;      // OR
-        if (op === 1) return (x & y) >>> 0;      // AND
-        return (x ^ y) >>> 0;                    // XOR
-    }
-
-    /**
      * The current window aggregate as an UNSIGNED uint32. O(1) WORST-CASE (<= 2 combines), zero-alloc.
      * Returns the operator IDENTITY on an EMPTY window -- NEVER undefined, NEVER throws. During a
      * de-amortized flip the window reads at most three stored aggregates (old-front top + a frozen
      * middle + the back sum); idle / merge read `_agg[F]` (the whole front) + the back sum.
+     * The fold runs on int32; both returns turn it into the uint32 with `>>> 0`.
      * @returns {number}
      */
     query() {
-        if (this._F === this._E) return this._ident;
         const F = this._F;
-        if (this._job === 1) {
-            // reverse: front [F, s) is still a single suffix stack; + frozen mid + fresh back.
-            const f = F < this._s ? this._agg[F & this._mask] : this._ident;
-            return this._cmb(this._cmb(f, this._aggMid), this._bsum) >>> 0;
+        if (F === this._E) return this._ident >>> 0;
+        const op = this._op;
+        const job = this._job;
+        let x;
+        if (job === 1 || (job === 2 && F === this._p)) {
+            // reverse: front [F, s) + frozen mid; merge not yet past F: agg[F] rel m + frozen S2.
+            const one = job === 1;
+            x = F < (one ? this._s : this._m) ? this._agg[F & this._mask] | 0 : this._ident;
+            const y = one ? this._aggMid : this._aggS2;
+            x = op === 0 ? x | y : op === 1 ? x & y : x ^ y; // OR, AND, XOR
+        } else {
+            // idle, or merge past F: agg[F] is rel s = the whole front aggregate.
+            x = F < this._s ? this._agg[F & this._mask] | 0 : this._ident;
         }
-        if (this._job === 2 && F === this._p) {
-            // merge not yet past F: agg[F] is still rel m -> fold in the frozen S2 aggregate.
-            const f = F < this._m ? this._agg[F & this._mask] : this._ident;
-            return this._cmb(this._cmb(f, this._aggS2), this._bsum) >>> 0;
-        }
-        // idle, or merge past F: agg[F] is rel s = the whole front aggregate.
-        const f = F < this._s ? this._agg[F & this._mask] : this._ident;
-        return this._cmb(f, this._bsum) >>> 0;
+        const y = this._bsum;
+        return (op === 0 ? x | y : op === 1 ? x & y : x ^ y) >>> 0; // OR, AND, XOR
     }
 
     /**
@@ -6719,7 +6735,8 @@ export class WindowFoldUint32 {
      * guard runs typeof FIRST so a Symbol / BigInt never reaches the coercion. Fails closed, ALL
      * guards preceding every store (a byte-identical no-op on any reject): a non-uint32 mask throws
      * via _badMask; a position counter that would reach 2^53 throws via _seqOverflow; a FULL ring
-     * throws via _full.
+     * throws via _full. `mask | 0` comes after the guards: not a coercion of the input, but the same 32
+     * bits as int32, the form the accumulators hold.
      * @param {number} mask  a uint32 (an integer in [0, 2^32-1]); NO coercion, -1 is REJECTED
      * @returns {WindowFoldUint32} this
      */
@@ -6728,7 +6745,8 @@ export class WindowFoldUint32 {
         if (this._E >= MAX_SEQ) return this._seqOverflow();
         if (this._E - this._F === this._cap) return this._full();
         this._val[this._E & this._mask] = mask;
-        this._bsum = this._cmb(this._bsum, mask);
+        const op = this._op, x = this._bsum, y = mask | 0;
+        this._bsum = (op === 0 ? x | y : op === 1 ? x & y : x ^ y); // OR, AND, XOR
         this._E++;
         this._advance();
         return this;
@@ -6778,19 +6796,29 @@ export class WindowFoldUint32 {
                 this._job = 1;
             }
         }
-        if (this._job === 1) {
-            // REVERSE: rebuild [s, e0) right-to-left into suffix aggregates, one element per step.
-            const c = this._c;
-            this._revAcc = this._cmb(this._val[c & mask], this._revAcc);
-            this._agg[c & mask] = this._revAcc;
-            this._c = c - 1;
-            if (this._c < this._s) this._finishReverse();
-        } else if (this._job === 2) {
-            // MERGE: fold the old front's aggregates into the new right boundary, one per step.
-            const p = this._p;
-            this._agg[p & mask] = this._cmb(this._agg[p & mask], this._aggS2);
-            this._p = p + 1;
-            if (this._p >= this._m) this._job = 0;
+        // One step of either phase, one element per step, through ONE shared combine x OP y:
+        // REVERSE rebuilds [s, e0) right-to-left into suffix aggregates: x = the element, y = _revAcc.
+        // MERGE folds the old front's aggregates into the new right boundary: x = _agg[p], y = _aggS2.
+        // Why one copy, in place: two copies are over V8's 460-byte limit for inlining one function
+        // in WindowFold (ADR 0023), whose step this one mirrors. Both column loads are int32, like the
+        // accumulators: a uint32 of 2^31 or more can be a heap number in Maglev code.
+        const job = this._job;               // read once: _finishReverse changes it
+        if (job !== 0) {
+            const rev = job === 1;
+            const k = rev ? this._c : this._p;
+            const i = k & mask;
+            const x = rev ? this._val[i] | 0 : this._agg[i] | 0, y = rev ? this._revAcc : this._aggS2;
+            const op = this._op;
+            const a = (op === 0 ? x | y : op === 1 ? x & y : x ^ y); // OR, AND, XOR
+            this._agg[i] = a;
+            if (rev) {
+                this._revAcc = a;
+                this._c = k - 1;
+                if (k - 1 < this._s) this._finishReverse();
+            } else {
+                this._p = k + 1;
+                if (k + 1 >= this._m) this._job = 0;
+            }
         }
         // an evict may have drained the old front while merging -> promote to a single stack.
         if (this._job === 2 && this._F >= this._m) this._job = 0;

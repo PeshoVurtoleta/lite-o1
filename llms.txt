@@ -1474,8 +1474,8 @@ weighted stream sample (A-Res) and a sliding-window sample are neither -- out of
   NO hot-path lambda). Anything else throws [lite-o1].
 - Substrate: TWO Uint32Array columns (a raw-mask lane + a partial-aggregate lane), the DABA-Lite
   de-amortized six-cursor core IDENTICAL to WindowFold -- only the lane type (Uint32 vs Float64) and the
-  combine (bitwise vs numeric) differ. The combine normalizes the signed int32 result of the JS bitwise
-  op back to unsigned via `>>> 0` (on the RESULT of a validated combine, never on the input).
+  combine (bitwise vs numeric) differ. The combine runs on int32; query() returns the result as an unsigned
+  uint32 (`>>> 0`). The mask is checked, never coerced.
 
 The bitwise / masking window engine (NOT a WindowFold clone): a Float64 aggregate lane cannot honestly
 carry 32-bit `& | ^` (they coerce to 32-bit; AND's all-ones identity has no clean Float64 form), so
@@ -1668,10 +1668,14 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 
 ## Scripts
 
-- npm test           -- 1290 node:test cases (contract + boundary + differential fuzz).
+- npm test           -- 1334 node:test cases (contract + boundary + differential fuzz). Includes a Maglev gate
+                        (test/WarmupMaglev.test.js): on Node 24 and 26, under --no-turbofan, the list-cursor loops of
+                        BucketQueue, TimerWheel and CoarseTimerWheel, the bit-word loops of BitSet, RankSelect,
+                        EliasFano and CoarseTimerWheel, the push loops of both window folds and the XOR query loop of
+                        WindowFoldUint32.
 - npm run test:types -- tsc --noEmit against O1.d.ts.
 - npm run torture    -- lite-leak + lite-gc-profiler: 0 B/op, 0 major GC, leak-free, plus a
-                        scavenge-count lane (max of two windows <= 2 minor GCs; 50 lanes; WindowFoldMinFracPre
+                        scavenge-count lane (max of two windows <= 2 minor GCs; 52 lanes; WindowFoldMinFracPre
                         gated; WindowFoldMinFrac REPORTED, KNOWN CALL-BOUNDARY). maxPauseMs is REPORTED, not gated.
 - npm run torture:controls -- control arms: each torture gate is proven able to fail (pause must
                         still pass).

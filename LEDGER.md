@@ -15,7 +15,11 @@ and `decisions/`; they are not copied here.
   build of the 1.14.0 sampler change (SAMPLER-1140); it was never committed or published. 4555bcfb is the build of that
   change with B2 fixed. 8c4ee075, also never committed, is the same code with one comment paragraph less. 86cbccd3 is the
   build with the B1 fix; 39837121 is the same code with other comments. 7fd5aa10 is 1.14.0: the code of 86cbccd3 with the
-  new `VERSION` string and other comments. 6ea4a1c4 is 1.14.1.
+  new `VERSION` string and other comments. 6ea4a1c4 is 1.14.1. d5cc896d is the B4 change for shapes 1 to 3 (Unreleased).
+  df750cc1 (never committed) is that build with the same change in `HierarchicalTimerWheel` too (A2).
+  The B4 and D4 readings also name probe builds V (b351f454), G (fc5cab32), H (2d9a3519), H2 (81f0e9e5) and K
+  (6c415c2e): research builds in `.handoff/maglev/`, never committed. V and b53070b8 (also never committed) have the
+  same code as df750cc1 without the comments.
 - Unless an entry says otherwise, counts here are garbage-collection counts, not timings. Hosts: node v26.8.2 and d8
   (V8's shell) 15.7.37 with pointer compression, darwin-arm64, 2026-12-23. The B1 fix was measured on 2026-12-25, also
   on node v22.23.5 and v24.22.3.
@@ -42,6 +46,10 @@ and `decisions/`; they are not copied here.
    index can be the very node being written. (B5)
 10. After a user callback returns, re-read any state it can change, or test that it did not change. `clear()` is legal in a
     drain callback. (B6)
+11. A zero-GC lane drives two objects in turn. With one constant object V8 folds its fields, which can hide a heap
+    number. (B4)
+12. Time a hot-path change in the process of the gate that judges it. A loop timed alone in a fresh process can hide a
+    loss. (A2, D5)
 
 ## A. Refused or parked designs
 
@@ -63,6 +71,27 @@ and `decisions/`; they are not copied here.
 - **Law:** 1. Do not rest a zero-GC claim on an inlining decision.
 - **Gate:** the no-inlining runs of `npm run torture:d8` fail a build that keeps a hash call in `_evict`.
 - **Reopen only with:** its own review, and a run where this form reads 0 with inlining off.
+
+### A2. HierarchicalTimerWheel list walks that end at the stored tail (TAKEN BACK before release)
+
+- **What happened:** the shape 1 change of B4 was also made in this class (build df750cc1): the drain relabel, the
+  restore after a throwing callback and `_cascade` ended at the stored list tail instead of at NIL. Its drain and cascade
+  lanes in the Maglev gate then read 0 (5 runs on Node 26, 3 on Node 24, `.handoff/maglev/code/g1/logs/run.log`), where
+  1.14.1 reads 15-16; with the clock past 2^31 and in the throw lane it still allocated. `npm run witness` was then red
+  in 2 of 2 strict runs (2026-12-27 and 28, Node v26.8.2, `.handoff/evidence/MAGLEV/witness-strict/`): the 4-ary heap
+  was flatter than the wheel. The class went back to its 1.14.1 text; the other classes keep the change.
+- **Root cause:** not known. The edit is the cause (next line); which of the three walks costs it, and why, was not
+  looked for.
+- **Evidence:** `.handoff/maglev/code/wit-ab/verdict.txt`, 2026-12-28, Node v26.8.2, darwin-arm64, quiet host, one run
+  of 40 rounds, rule fixed first. Each reading is a fresh process that runs `test/witness.mjs` up to this class's verdict.
+  Median ratio of ticks per ms to 1.14.1 at 1e5 timers, with its 95 % interval: 1.14.1 again 0.999 [0.972, 1.039];
+  df750cc1 0.877 [0.856, 0.897]; df750cc1 with only this class put back (d5cc896d) 1.004 [0.976, 1.022]; a control made
+  15 % slower 0.865 [0.833, 0.901]. The heap was the flatter one in 22 of 40 readings of df750cc1, 1 of 80 of 1.14.1 and
+  0 of 40 of d5cc896d. At 1e4 timers no loss showed (1.029 [0.987, 1.075]).
+- **Law:** 12.
+- **Gate:** the `HierarchicalTimerWheel` section of `npm run witness`. One run catches this loss about half the time.
+- **Reopen only with:** a form that reads 0 in Maglev code in the drain and cascade loops and shows no loss at 1e5
+  timers in an A/B of the whole witness process.
 
 ## B. Defects
 
@@ -266,14 +295,15 @@ and `decisions/`; they are not copied here.
 - **Reopen only with:** still open. It moves with a method shape that reads 0 in these loops, or with the allocating
   place shown in V8.
 
-### B4. Most other classes allocate in Maglev code (OPEN)
+### B4. Most other classes allocate in Maglev code (shapes 1 to 3 FIXED in Unreleased except in HierarchicalTimerWheel, the rest OPEN)
 
 - **What happened:** V8 runs a hot loop in Maglev (mid-tier) code until TurboFan replaces it. With TurboFan off
-  (`--no-turbofan`) `TimerWheel`, `HierarchicalTimerWheel`, `CoarseTimerWheel`, `BucketQueue`, `BitSet`, `RankSelect`,
-  `EliasFano`, `WindowFold` and `WindowFoldUint32` allocate, besides `RandomSet` and `AliasTable` (B2, fixed) and
-  `CuckooMap` (B1; with the B1 fix too, for large negative keys and for evictions that move large keys or fractional
-  values). With default flags the same loops read 0 (1 in single windows), with the exceptions below. So for
-  a loop that runs long it is a warm-up cost; how long real programs stay in Maglev code was not measured. The six
+  (`--no-turbofan`), in the builds up to 1.14.1, `TimerWheel`, `HierarchicalTimerWheel`, `CoarseTimerWheel`,
+  `BucketQueue`, `BitSet`, `RankSelect`, `EliasFano`, `WindowFold` and `WindowFoldUint32` allocated, besides
+  `RandomSet` and `AliasTable` (B2, fixed) and `CuckooMap` (B1; with the B1 fix too, for large negative keys and for
+  evictions that move large keys or fractional values). With default flags the same loops read 0 (1 in single windows),
+  with the exceptions below. So for a loop that runs long it was a warm-up cost; how long real programs stay in Maglev
+  code was not measured. The six
   other classes of B3 (`RingDeque`, `MonoDeque`, `MinStack`, `RingLog`, `SparseTable`, `Reservoir`) allocate in Maglev
   code on Node too when they hand back fractional values. Three of those loops read 0 with default flags: `SparseTable`
   query + at on one table (30 to 31 on Node, 11 to 12 on d8), `sum += r.get(i)` on `Reservoir` (15 to 16 on Node, 0
@@ -323,13 +353,113 @@ and `decisions/`; they are not copied here.
   diag/D.
 - **Exceptions on default flags** (Node, 5 runs, `sweep.log`; d8 reads 0 in all three): `EliasFano.access` with 31 low
   bits reads 15 to 16. `WindowFold` SUM with positions past 2^31 read 13 and 14 in one run and 0 in four.
-  `WindowFoldUint32` AND `query` reads 1 to 2. None of them was traced to a cause.
+  `WindowFoldUint32` AND `query` read 1 to 2 (see Fixed, shape 3). None of them was traced to a cause.
+  `EliasFano.access` returning values of 2^31 and up reads 15-16 on Node v26.8.2 on default flags, on 1.14.0 and on
+  build G (3 runs each, 2026-12-26, `.handoff/maglev/raw/g4.log`); the shipped code was not run there. d8 reads 0 in
+  most runs: 14 of 400 allocate on the shipped code (build K), 13 of 400 on 1.14.0 (`.handoff/maglev/raw/final.log`).
+  Same cause as B3, documented, no code change planned.
 - **Law:** 1.
-- **Gate:** none for these classes. `test/SamplerMaglev.test.js` runs `--no-turbofan` for the samplers only, and the
-  torture lanes run with default flags. Even with TurboFan off three lanes would miss it: the BucketQueue lane meets
-  hardly any empty bucket, the WindowFoldUint32 lane pushes 16-bit masks, and the CoarseTimerWheel lane reads 0.
-- **Reopen only with:** still open. For shapes 1 to 3, a build that keeps ids of 2^31 and up and reads 0 under
-  `--no-turbofan`; for the rest, a cause shown by changing only that code.
+- **Fixed, how measured** (d5cc896d, Unreleased). Unless a line says otherwise: minor GCs per 1e6 calls, 1 MB
+  semi-space, `--no-turbofan`, darwin-arm64, 2026-12-27, Node v26.8.2 and v24.22.3, d8 15.7.37 with pointer compression.
+  The Maglev gate also pins `--max-maglev-inlined-bytecode-size=100 --min-maglev-inlining-frequency=0.95`. "Before" is
+  1.14.1 (6ea4a1c4) in the gate, Node 26, 5 runs, forward lane order, Maglev inlining on / off
+  (`.handoff/maglev/gates/before.log`); Node 24, 1 run, read the same except that `RankSelect` and `EliasFano` read 0
+  with inlining on. "After" on d8 is build V, 3 runs (`.handoff/maglev/code/raw/cells0.log`). With default flags, 3
+  runs, on Node v26.8.2 and d8, every loop named in the d8 readings of shapes 1 and 2 reads 0 before and after.
+  `CoarseTimerWheel` past 2^31 read 53-54 in 1 of 3 Node runs on 1.14.1, and 0 in the other two and in 3 of 3 on V.
+- **Fixed, shape 1 (cursor):** `peekMin` and `extractMin` of `BucketQueue` read the head of each bucket inside the
+  step. The list walks of `TimerWheel` and `CoarseTimerWheel` (the drain relabel and the restore after a throwing
+  callback) end at the stored list tail, not at NIL. `HierarchicalTimerWheel` keeps its 1.14.1 code: the same change
+  there cost speed and was taken back (A2).
+
+  | lane, Node 26 (inlining on / off) | 6ea4a1c4 |
+  |---|---|
+  | BucketQueue extractMin; peekMin | 109-110 / 109-110; 108-109 / 108-109 |
+  | TimerWheel drain | 15 / 15 |
+  | CoarseTimerWheel drain; delay 5 | 15-16 / 15-16; 15 / 17-18 |
+
+  d8, 1.14.1 -> V: `BucketQueue` 82-83 -> 0; `TimerWheel` 11-12 -> 0; `CoarseTimerWheel` drain 11-12 -> 0.
+  Not every `CoarseTimerWheel` loop reads 0 on d8: see "What stays".
+- **Fixed, shape 2 (raw word):** `BitSet` loads the word inside a new helper (`_bitsetCtzAt`); the other sites take
+  the word `| 0` at the load (`BitSet`, `RankSelect`, two loads in `CoarseTimerWheel`; `EliasFano` through
+  `RankSelect`).
+
+  | lane, Node 26 (inlining on / off), forward; reverse order where it differs | 6ea4a1c4 |
+  |---|---|
+  | BitSet firstSet, nextSet | 30-31 / 45-46 |
+  | RankSelect select1; rank1 | 8 / 76 (reverse 8 / 73); 0 / 56 |
+  | EliasFano access; nextGEQ | 8 / 78-79 (reverse 6 / 58); 4 / 39-40 (reverse 19-20 / 67-68) |
+  | CoarseTimerWheel delay 100 (words of 2^31 and up), both orders, 1 run | 1-2 / 27-28 |
+
+  One reverted `| 0` in `CoarseTimerWheel._peekNextTick` reads 12-13 with inlining off (5 runs Node 26, 3 runs
+  Node 24). d8: `BitSet` firstSet 22-23 -> 0. No gain is claimed on d8 for `RankSelect` or `EliasFano`.
+- **Fixed, shape 3 (fold):** `WindowFold` and `WindowFoldUint32` write every combine in place, with one shared combine
+  for the reverse and merge steps; `_cmb` is gone, and `WindowFoldUint32` keeps its accumulators as int32 (ADR 0023,
+  ADR 0027). Operand order and results are unchanged: 3,096,576 steps (every push / evict order of 12 steps,
+  capacities 1, 2, 4, three start positions, 7 operators, seeded values), new against old fold code, 0 different
+  (`.handoff/maglev/code/rv-E3/rv/logs/run.log`); a parity script, 9 of 9 sections the same
+  (`.handoff/maglev/code/e3/logs/run-b.log`).
+
+  | lane, Node 26 (inlining on / off) | 6ea4a1c4 |
+  |---|---|
+  | WindowFold push SUM; MIN | 64-65 / 107-108; 46 / 76-77 |
+  | WindowFold push MAX; PRODUCT | 45-46 / 76-77; 62 / 103-104 |
+  | WindowFoldUint32 push OR; AND | 68-69 / 98-99; 69-70 / 99-100 |
+  | WindowFoldUint32 push XOR; query XOR | 38-39 / 53-54; 32-33 / 34-35 |
+
+  The d8 pushes read 0 before and after; no gain is claimed there. With default flags (build G, same fold code, 3 runs,
+  2026-12-26, `.handoff/maglev/raw/g4.log`): `WindowFoldUint32` OR and AND `query` 1-2 -> 0 on Node v26.8.2; AND with
+  results of 2^31 and up 11 -> 0 on d8.
+- **Fixed, evidence:** `test/WarmupMaglev.test.js` on d5cc896d, 2026-12-28: 32 of 32 tests pass in 5 of 5 runs on
+  Node 26 and 3 of 3 on Node 24; every lane reads 0, with single windows of 1 in the fold push lanes. On 6ea4a1c4 all 20
+  library lanes are red on both Nodes (12 tests pass, 20 fail). On Node v22.23.5 it is red by design, "no Maglev code
+  here" (5 pass, 27 fail). 15 revert builds (one per shape, class or method), 1 run each on Node 26 and Node 24: each
+  turns exactly its lanes red (`.handoff/maglev/code/h1/logs/run.log`). Bytecode: 172 of 172 limits exact on d5cc896d,
+  node v26.8.2 (same log). Torture with default flags: 52 lanes, 0 B/op, scavenge max 0 (limit 2), `WindowFoldMinFrac`
+  15-16 REPORTED; 2 runs on d5cc896d, 2026-12-29 (`.handoff/maglev/code/h1/logs/pre.log`).
+- **What stays** (final code unless a row names G, `--no-turbofan` unless named; a cause marked "read" was read from the
+  code and not shown by a run):
+
+  | what | reading | cause |
+  |---|---|---|
+  | `query`: `WindowFold` fractional, U32 2^31 and up | Node 13-16 (was 21-22, 85), d8 10-12 | one number a call, read |
+  | `HierarchicalTimerWheel` drain; cascade (as 1.14.1) | Node 15-16; 8-16, d8 11-12; 5-6 | shape 1, change taken back (A2) |
+  | `HierarchicalTimerWheel`, clock past 2^31 (as 1.14.1) | Node 30-46, d8 22-35 | shape 1 in part; the due tick crosses a call, read |
+  | `CoarseTimerWheel`, past 2^31 (V, 3 runs) | Node 26 67-69 (was 69-71), d8 51-52 (was 52-53) | tick numbers, read |
+  | `CoarseTimerWheel`, mixed delays; delay 5 (d8, V, 3 runs) | 1 per window (was 2-3; was 12) | not shown |
+  | `TimerWheel`, `CoarseTimerWheel` "throw" lanes, per 2e5 calls | 15-16 (was 24-25) | not found |
+  | `HierarchicalTimerWheel` "throw" lane, per 2e5 calls | 24-25 (as 1.14.1) | shape 1 in part |
+  | d8: `BitSet.nextSet`, sparse; U32 `query` XOR | 4 (was 4-5); 6-7 (unchanged) | not looked into |
+  | d8: `select1`, `select0`; EliasFano `access`, `nextGEQ` | 11; 11-12; 16-17; 44 | wide words cross calls (below) |
+  | `EliasFano.access`, 2^31 and up, DEFAULT flags | Node 15-16 (1.14.0, G); d8 14 of 400 runs, was 13 | B3 |
+  | `EliasFano.nextGEQ`, 2^31 and up (G; shipped code not run) | Node 15-16, d8 36-37 (was 19-20, 46-47) | not shown |
+
+  U32 is `WindowFoldUint32`; `select1` and `select0` are `RankSelect`; "wide words" are words outside 31 bits; "tick
+  numbers" means ticks held and handed back as numbers. Build H2 (81f0e9e5) is K with the two rejected `RankSelect`
+  helpers, 3 runs each on d8: `select1` 11 -> 0, `access` 16-17 -> 0, `nextGEQ` 44 -> 34-35
+  (`.handoff/maglev/raw/final.log`). `select0` reads 11-12 on both, so its cause is read, not shown. All Node readings
+  here are v26.8.2. The `query` and d8 `nextSet` / XOR rows are build G, 3 runs each; the `HierarchicalTimerWheel` rows
+  are d5cc896d, 2026-12-29, 3 runs per loop and 1 of the throw lane (`.handoff/maglev/code/h1/logs/`), except the
+  cascade's 15-16: that is the gate lane taken out with the change, on 6ea4a1c4, 5 runs (2026-12-27,
+  `.handoff/maglev/gates/before.log`); the probe loop reads 8. The d8
+  `select1` row is build K, 3 runs (2026-12-26, `.handoff/maglev/raw/` g2.log, lit-cells.log, g1.log, final.log). The
+  other throw lanes: 3 runs on K (2026-12-26, `finaltort.log`) and 1 run on b53070b8 against 1 on 6ea4a1c4 (2026-12-27,
+  `.handoff/maglev/code/g2/logs/notf-NEW.log`, `notf-BEFORE.log`). Torture lanes with TurboFan off, Node 26, 1 run on
+  b53070b8 (`.handoff/maglev/code/g2/logs/run.log`): `WindowFoldMinFrac` 30-31 (was 76-77), `WindowFoldMinFracPre` 15-16
+  (was 61), `WindowFold` windows 2 and 16 (was 3 and 20). `CuckooMap`, `RandomSet`, `AliasTable` and the B3 classes are
+  not touched.
+- **Law:** 1 and 11.
+- **Gate:** `test/WarmupMaglev.test.js`. The two torture lanes `BucketQueue empty buckets` and
+  `WindowFoldUint32 >=2^31 mask` hold the same loops at 0 with default flags; they read 0 on 1.14.1 too, so they do
+  not catch this defect. With `--no-turbofan` (REPORTED, 1 run, on b53070b8) the first reads 1437-1438 per 2e5 rounds
+  of 64 calls on 1.14.1 and 0 after, the second 58-59 per 1e6 steps (evict + push + query) and 0 after. Before this
+  change there was no gate for these classes: `test/SamplerMaglev.test.js` runs `--no-turbofan` for the samplers only,
+  and the torture lanes run with default flags. Even with TurboFan off three of the older lanes would have missed it:
+  the BucketQueue lane met hardly any empty bucket, the WindowFoldUint32 lane pushed 16-bit masks, and the
+  CoarseTimerWheel lane read 0.
+- **Reopen only with:** still open for what stays: a cause shown by changing only that code. For shapes 1 to 3, a run
+  where `test/WarmupMaglev.test.js` is red on Node 24 or 26. For `HierarchicalTimerWheel`, which that gate does not
+  cover, see A2.
 
 ### B5. HierarchicalTimerWheel hangs or loses a timer after clear() with timers pending (FIXED in 1.14.1)
 
@@ -454,4 +584,39 @@ and `decisions/`; they are not copied here.
   flags, 5 runs. Spec addendum A11 in `.handoff/archive/1.14.0/SPEC-sampler-1140.md`.
 - **Law:** 8. A before / after probe prints, for each build, how many calls reached the state. 0 hits = no verdict.
 - **Gate:** none; this is a rule for probes.
+- **Reopen only with:** not applicable.
+
+### D4. A helper change that read 0 in Maglev code cost a caller its default-flag 0
+
+- **What happened:** new `RankSelect` helpers that load the word themselves lowered the Maglev readings on d8, and then
+  `EliasFano.access`, three callers up, allocated more often on d8 with DEFAULT flags, for values of 2^31 and up
+  (`nextGEQ` did not change). They were rejected; the code that ships takes the word `| 0` at the load.
+- **Root cause:** read, not shown. TurboFan counts what a callee has already inlined when it decides whether to inline
+  it. One d8 run per build with `--trace-turbo-inlining` and no GC count (2026-12-26, `.handoff/maglev/raw/inl-G.txt`,
+  `inl-e16e4f1-7fd5aa10.txt`) shows `select1` left out of the loop's first TurboFan compile on build G (445 bytes, 314
+  already inlined) and inlined on the old build (449, 164). In the last compile before the windows it was inlined on
+  both. Build H was not traced, and tracing can change the state (D1).
+- **Evidence:** d8 15.7.37 with pointer compression, default flags, 2026-12-26. "Old" is 1.14.0 (7fd5aa10), whose code
+  in these classes equals 1.14.1's. Probe build G reads 11-12 in 3 of 3 runs, `access` only
+  (`.handoff/maglev/raw/g4.log`). Probe build H allocates in 26 of 300 runs, the old build in 10 of 300
+  (`.handoff/maglev/raw/stab2.log`). The `RankSelect` code that ships (probe build K) allocates in 20 of 600, the old
+  build in 18 of 600, one-sided Fisher p 0.43 (`.handoff/maglev/raw/final.log`). This shows no loss; it does not prove
+  equal shares.
+- **Law:** 1 and 4. After every helper change, check default flags on BOTH engines, on the callers' callers, with
+  enough runs to see a SHARE, not one reading.
+- **Gate:** none; this is a rule for engine changes.
+- **Reopen only with:** a run that shows the inlining decision and the GC count in the same compile state.
+
+### D5. A loop timed alone read "no loss" where the full process lost 12 %
+
+- **What happened:** after the first red witness run of A2, an A/B timed the class's witness loop alone, in a fresh
+  process: df750cc1 against 1.14.1 at 1e5 timers read 1.002 [0.997, 1.009], "no loss", and the change stayed. The next
+  strict witness run was red again. An A/B of the witness process itself then read 0.877 [0.856, 0.897].
+- **Root cause:** read, not shown. In the witness the loop runs after nine other classes in the same process, so V8 has
+  other type feedback, other code and another heap by then. Which of these matters was not looked for.
+- **Evidence:** `.handoff/maglev/code/htw-ab/verdict.txt` (2026-12-27, 60 rounds) and
+  `.handoff/maglev/code/wit-ab/verdict.txt` (2026-12-28, 40 rounds); Node v26.8.2, one run each, rule fixed first, a
+  second copy of 1.14.1 and a slower control in both.
+- **Law:** 12. A red gate is questioned in the setting where it was red.
+- **Gate:** none; this is a rule for timing runs.
 - **Reopen only with:** not applicable.

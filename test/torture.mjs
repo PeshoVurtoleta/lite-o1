@@ -74,7 +74,8 @@ async function main() {
     // scav: a TRANSIENT {v} per op in the SparseSet step (it escapes into a 1-slot holder, so it is
     // really allocated, and dies young) -- invisible to the retained-bytes lane (still 0 B/op), it
     // must trip the scavenge-count lane; the 'Reservoir add fill' / 'Reservoir add second word' /
-    // 'Reservoir add seen 2^40' steps do the same. major: one gc() inside the phase-2b window (maxMajor 0).
+    // 'Reservoir add seen 2^40' steps and the two MAGLEV lanes ('BucketQueue empty buckets',
+    // 'WindowFoldUint32 >=2^31 mask') do the same. major: one gc() inside the phase-2b window (maxMajor 0).
     // pause: the 2b summary's maxMs forged to 50 ms -- maxPauseMs is REPORT-ONLY (D8), so this run
     // must still exit 0.
     const BREAK_SCAV = process.env.LITE_O1_TORTURE_BREAK === 'scav';
@@ -610,6 +611,30 @@ async function main() {
         buck.insert(k, buck.cursor + 1); // re-insert one bucket ahead -> rolling window
     };
     const buckAllocRes = allocLane('BucketQueue', buckStep, 100000);
+
+    // BucketQueue empty-buckets lane (MAGLEV): in the lane above the next key is at most one bucket ahead,
+    // so extractMin's walk over EMPTY buckets hardly runs there. One step is a whole round on its own
+    // queue: clear(), 32 inserts at priorities 7, 23, .. 503 (16 apart), then 32 extractMin. The cursor
+    // starts at 0, so a round crosses 7 + 31 x 16 = 503 buckets, each empty when it is crossed. The keys
+    // must come out in insert order. BQE is checked in the verdict, exactly.
+    const BQE_ITERS = 20000;             // a step is 64 calls; a scav window of 200000 steps sees a per-step box
+    const BQE_KEYS = 32;
+    const BQE_GAP = 16;
+    const BQE_FIRST = 7;
+    const BQE = new Int32Array(3);       // [0] buckets crossed, [1] right answers, [2] wrong answers
+    const bqe = new BucketQueue(1024, 1023);
+    const bqeStep = () => {
+        bqe.clear();
+        for (let k = 0; k < BQE_KEYS; k++) bqe.insert(k, k * BQE_GAP + BQE_FIRST);
+        const from = bqe.cursor;
+        let right = 0;
+        for (let k = 0; k < BQE_KEYS; k++) if (bqe.extractMin() === k) right++;
+        BQE[0] += bqe.cursor - from;
+        BQE[1] += right;
+        BQE[2] += BQE_KEYS - right;
+        if (BREAK_SCAV) scavHold[0] = { v: right };
+    };
+    const bqeAllocRes = allocLane('BucketQueue empty buckets', bqeStep, BQE_ITERS);
 
     // TimerWheel hot path: a bounded resident timer wheel churned in a rolling drain.
     // TW_W timers are primed across TW_SLOTS slots; each step drains the current due
@@ -1397,6 +1422,41 @@ async function main() {
     };
     const wfuAllocRes = allocLane('WindowFoldUint32', wfuStep, 100000);
 
+    // WindowFoldUint32 >=2^31 mask lane (MAGLEV): the lane above pushes 16-bit masks, so no mask, partial
+    // aggregate or back sum there ever leaves the small-integer range. Here every mask has bit 31 set.
+    // The masks sit in a tagged array, boxed ONCE before the loop: a fresh number per call would box at
+    // the push call, the caller's box and not the library's (see WindowFoldMinFrac above).
+    // XOR over an EVEN window: bit 31 cancels, so every query() result is below 2^31. A result of 2^31
+    // and up is one number per call when query() is a real call (LEDGER B4), and would drown the lane.
+    // Every answer is compared with a naive fold of the 48 masks. WFUX counts the flip phase each of the
+    // two mutating calls of a step ENTERS: a call entered in phase 1 does one reverse step, in phase 2
+    // one merge step. Primed through 48 slides, so the first measured step is already in the cycle.
+    const WFUX_W = 48;                       // even, and < the 64-slot cap so never full
+    const WFUX_P = 1024;                     // distinct masks, cycled (power of two)
+    const wfuxVals = [{}];                   // generic elements: each slot an EXISTING HeapNumber
+    for (let k = 0; k < WFUX_P; k++) wfuxVals[k] = (((k + 1) * 2654435761) | 0x80000000) >>> 0;
+    const wfuxWant = new Int32Array(WFUX_P); // wfuxWant[p] = XOR of the 48 masks that end at mask p
+    for (let p = 0; p < WFUX_P; p++) {
+        for (let j = 0; j < WFUX_W; j++) wfuxWant[p] ^= wfuxVals[(p - j) & (WFUX_P - 1)];
+    }
+    const wfux = new WindowFoldUint32(64, 'XOR');
+    for (let k = 0; k < 2 * WFUX_W; k++) {
+        wfux.push(wfuxVals[k]);
+        if (k >= WFUX_W) wfux.evict();
+    }
+    const WFUX = new Int32Array(5);          // calls entered [0] idle, [1] in reverse, [2] in merge; answers [3] right, [4] wrong
+    let wfuxI = 2 * WFUX_W - 1;
+    const wfuxStep = () => {
+        wfuxI = (wfuxI + 1) & (WFUX_P - 1);
+        WFUX[wfux._job]++;
+        wfux.push(wfuxVals[wfuxI]);
+        WFUX[wfux._job]++;
+        wfux.evict();
+        WFUX[wfux.query() === wfuxWant[wfuxI] ? 3 : 4]++;
+        if (BREAK_SCAV) scavHold[0] = { v: wfuxI };
+    };
+    const wfuxAllocRes = allocLane('WindowFoldUint32 >=2^31 mask', wfuxStep, 100000);
+
     // ---- phase 2a-scav: the scavenge-count child (SPEC-A4 S2, F3) -----------
     // measureAllocs reads RETAINED bytes after two forced collections, so a TRANSIENT
     // per-op object (one that dies young) reads 0 B/op there. This child sees it: with a
@@ -1817,10 +1877,12 @@ async function main() {
     // A7 closed A7-WFP (WindowFold.push typed reload): the in-push box is gone, gated by the
     // pre-boxed twin 'WindowFoldMinFracPre'.
     const SCAV_KNOWN = {
-        // WindowFoldMinFrac: the step inlines evict + query; push (149 B + its own opt code's ~550 B
-        // inlined) is over the 920 B cumulative budget, so it stays a real call, and the step's fresh
-        // fractional argument boxes at that call: 15-16 / 1e6 = the caller's call-boundary box, pinned
-        // in wfMinStep's opt code (a7-probes.log section 4). By design, REPORTED forever.
+        // WindowFoldMinFrac: push (213 bytes of bytecode, test/budget/limits.json; 149 up to 1.14.1) stays
+        // a real call in this step, so the step's fresh fractional argument boxes at that call: 15-16 / 1e6
+        // = the caller's call-boundary box, not the library's. The twin WindowFoldMinFracPre differs only
+        // in that its values are boxed before the loop, and is gated. The box was seen in wfMinStep's
+        // optimized code on the 149-byte push (1.12.2 cycle, a7-probes.log section 4). By design,
+        // REPORTED forever.
         'WindowFoldMinFrac': 'CALL-BOUNDARY',
     };
     const { spawnSync } = await import('node:child_process');
@@ -1896,14 +1958,15 @@ async function main() {
     // SPEC-B8 T7: + 3 wheel throw lanes (TimerWheel / HierarchicalTimerWheel / CoarseTimerWheel throw) = 46.
     // SAMPLER-1140 T7: + 3 Reservoir.add lanes (second word, fill, seen 2^40) = 49.
     // HTW-1141 T3: + 1 HierarchicalTimerWheel clear-cascade lane = 50.
-    let lanesOk = LANES.length === 50;
+    // MAGLEV: + 2 lanes (BucketQueue empty buckets, WindowFoldUint32 >=2^31 mask) = 52.
+    let lanesOk = LANES.length === 52;
     let laneGate = '';
     for (let li = 0; li < LANES.length; li++) {
         const l = LANES[li];
         if (!l.ok) lanesOk = false;
         laneGate += (li === 0 ? '' : ' ') + (l.bytes === null ? 'null' : l.bytes) + ' B/op (' + l.name + ')';
     }
-    if (LANES.length !== 50) console.error('  alloc lane count ' + LANES.length + ' (expected 50)');
+    if (LANES.length !== 52) console.error('  alloc lane count ' + LANES.length + ' (expected 52)');
     // Coverage floor pinned to the closed form: measureAllocs calls each step warmup (= iterations)
     // + 8 batches x iterations = 9 x iters times; checks per step: 7 relation / count lanes x 1
     // (iters 2000), prevSet 2^16 walk 2, lastSet 2^16 widths 1, 2^20+1 3, 2^21 2 (iters 100000).
@@ -1961,8 +2024,19 @@ async function main() {
     const HTWC_DEEP = HTWC_STEPS >> 4;       // 11250
     const htwcOk = HTWC[0] === HTWC_STEPS && HTWC[1] === 2 * (HTWC_STEPS - HTWC_DEEP) && HTWC[2] === HTWC_DEEP &&
         HTWC[3] === HTWC_DEEP && HTWC[1] === 337500 && HTWC_DEEP === 11250; // closed form AND literal
+    // MAGLEV pins (parent only). Empty buckets: (1 + 8) x 20000 = 180000 rounds, each crossing
+    // 7 + 31 x 16 = 503 buckets and giving back 32 keys. >=2^31 mask: 900000 steps = 37500 whole flip
+    // cycles of 24 steps (48 calls: 12 entered idle, the last of them starting the flip with its first
+    // reverse step, then 23 in reverse, then 13 in merge).
+    const BQE_ROUNDS = (1 + 8) * BQE_ITERS; // 180000
+    const bqeOk = BQE[0] === BQE_ROUNDS * (BQE_FIRST + (BQE_KEYS - 1) * BQE_GAP) && BQE[0] === 90540000 &&
+        BQE[1] === BQE_ROUNDS * BQE_KEYS && BQE[1] === 5760000 && BQE[2] === 0; // closed form AND literal
+    const WFUX_STEPS = (1 + 8) * 100000;     // 900000
+    const WFUX_CYCLES = WFUX_STEPS / (WFUX_W / 2); // 37500
+    const wfuxOk = WFUX[3] === WFUX_STEPS && WFUX[4] === 0 && WFUX[0] === 12 * WFUX_CYCLES &&
+        WFUX[1] === 23 * WFUX_CYCLES && WFUX[2] === 13 * WFUX_CYCLES && WFUX[1] === 862500 && WFUX[2] === 487500;
     const ok = report.ok && trackedOk && live === 0 && leaks.length === 0 &&
-        findings.length === 0 && lanesOk && scavOk && ufBadBranchOk && rsGapBranchOk && bitRetOk && rcRetOk && b6BranchOk && htwcOk && cuClrHitOk && cuClrEpochOk && rvWordOk && rvFillOk && rvBigOk && rsReseedOk && abOk;
+        findings.length === 0 && lanesOk && scavOk && ufBadBranchOk && rsGapBranchOk && bitRetOk && rcRetOk && b6BranchOk && htwcOk && bqeOk && wfuxOk && cuClrHitOk && cuClrEpochOk && rvWordOk && rvFillOk && rvBigOk && rsReseedOk && abOk;
 
     console.log(
         'GATE leak=size ' + live + '/0 findings=' + findings.length +
@@ -1975,7 +2049,7 @@ async function main() {
         ' | bitRetGrowth=' + bitRetGrowth + ' B' +
         ' | rcRetGrowth=' + rcRetGrowth + ' B' +
         ' | ' + (ok ? 'ok' : 'FAIL') +
-        ' (tracked=' + trackedMid + ' sink=' + SINK + ' rlSink=' + rlSink + ' cuSink=' + cuSink + ' stSink=' + stSink + ' bsSink=' + bsSink + ' bhSink=' + bhSink + ' brSink=' + brSink + ' rcSink=' + rcSink + ' b6Hit=' + b6Hit + ' b6Miss=' + b6Miss + ' htwcHit=' + HTWC[1] + '/' + HTWC[2] + '/' + HTWC[3] + ' atSink=' + atSink + ' wfSink=' + wfSinkF[0] + ' wfMinSink=' + wfMinSinkF[0] + ' wfMinPreSink=' + wfMinPreSinkF[0] + ' rsRankSink=' + rsRankSink + ' rsSelSink=' + rsSelSink + ' rsGapSink=' + rsGapSink + ' efAccSink=' + efAccSink + ' efNextSink=' + efNextSink + ' rvAddSink=' + rvAddSink + ' rvGetSink=' + rvGetSink + ' rvWordSink=' + rvWordSink + ' rvWordSecond=' + rvWordRun.second + ' rvBigSink=' + rvBigSink + ' rvBigSecond=' + rvBigRun.second + ' wfuSink=' + wfuSink + ' ufBadHit=' + ufBadHit + ' ufBadMiss=' + ufBadMiss + ' cuClrHit=' + cuClrHit + ' cuWrapHit=' + cuWrapHit + ' cuClrEpoch=' + cuClrEpoch + ' abGrowth=' + abDelta + ')');
+        ' (tracked=' + trackedMid + ' sink=' + SINK + ' rlSink=' + rlSink + ' cuSink=' + cuSink + ' stSink=' + stSink + ' bsSink=' + bsSink + ' bhSink=' + bhSink + ' brSink=' + brSink + ' rcSink=' + rcSink + ' b6Hit=' + b6Hit + ' b6Miss=' + b6Miss + ' htwcHit=' + HTWC[1] + '/' + HTWC[2] + '/' + HTWC[3] + ' bqeCross=' + BQE[0] + ' bqeHit=' + BQE[1] + ' bqeMiss=' + BQE[2] + ' wfuxPhase=' + WFUX[0] + '/' + WFUX[1] + '/' + WFUX[2] + ' wfuxHit=' + WFUX[3] + ' wfuxMiss=' + WFUX[4] + ' atSink=' + atSink + ' wfSink=' + wfSinkF[0] + ' wfMinSink=' + wfMinSinkF[0] + ' wfMinPreSink=' + wfMinPreSinkF[0] + ' rsRankSink=' + rsRankSink + ' rsSelSink=' + rsSelSink + ' rsGapSink=' + rsGapSink + ' efAccSink=' + efAccSink + ' efNextSink=' + efNextSink + ' rvAddSink=' + rvAddSink + ' rvGetSink=' + rvGetSink + ' rvWordSink=' + rvWordSink + ' rvWordSecond=' + rvWordRun.second + ' rvBigSink=' + rvBigSink + ' rvBigSecond=' + rvBigRun.second + ' wfuSink=' + wfuSink + ' ufBadHit=' + ufBadHit + ' ufBadMiss=' + ufBadMiss + ' cuClrHit=' + cuClrHit + ' cuWrapHit=' + cuWrapHit + ' cuClrEpoch=' + cuClrEpoch + ' abGrowth=' + abDelta + ')');
 
     if (!ok) {
         if (!trackedOk) console.error('  vacuous: tracker held ' + trackedMid + ' instances (expected > 0)');
@@ -1992,6 +2066,8 @@ async function main() {
         if (!rcRetOk) console.error('  retain ' + rcRetGrowth + ' B heap growth over 2e6 BitSet lastSet / prevSet calls (>= 2^31 word); limit ' + (1 << 20) + ' B -- the reverse cursor must retain nothing');
         if (!b6BranchOk) console.error('  BitSet B6a lane answers hit=' + b6Hit + ' miss=' + b6Miss + ' -- every relation / count / reverse-cursor step must match its closed form');
         if (!htwcOk) console.error('  HierarchicalTimerWheel clear-cascade lane stale-tail hits steps=' + HTWC[0] + ' L1->L0=' + HTWC[1] + ' L2->L0=' + HTWC[2] + ' L2->L1=' + HTWC[3] + ' (expected 180000 / 337500 / 11250 / 11250) -- every cascaded node must meet its own stale tail');
+        if (!bqeOk) console.error('  BucketQueue empty buckets lane crossed=' + BQE[0] + ' right=' + BQE[1] + ' wrong=' + BQE[2] + ' (expected 90540000 / 5760000 / 0) -- every round must cross 503 empty buckets and give the keys back in priority order');
+        if (!wfuxOk) console.error('  WindowFoldUint32 >=2^31 mask lane calls entered idle=' + WFUX[0] + ' reverse=' + WFUX[1] + ' merge=' + WFUX[2] + ' right=' + WFUX[3] + ' wrong=' + WFUX[4] + ' (expected 450000 / 862500 / 487500 / 900000 / 0) -- every query must match the naive fold and both flip phases must run');
         if (!cuClrHitOk || !cuClrEpochOk) console.error('  CuckooMap clear lanes hit=' + cuClrHit + ' wrapHit=' + cuWrapHit + ' epoch=' + cuClrEpoch + ' (expected ' + CU_CLR_EXPECT + ' / ' + CU_CLR_EXPECT + ' / ' + CU_CLR_EPOCH_EXPECT + ') -- every clear() must empty its map, bump the epoch once per clear modulo the 65535 wrap, and the forced wrap must restart at epoch 1');
         if (!rvWordOk) console.error('  Reservoir add second word lane: replay same=' + rvWordRun.same + ' second=' + rvWordRun.second + ' stored=' + rvWordRun.stored + ' (expected true / ' + RV_STEPS + ' / ' + RV_STEPS + ') seen=' + rvWord.seen + ' -- every step must draw the second word and store');
         if (!rvFillOk) console.error('  Reservoir add fill lane: words unmoved=' + (rvFill._a === rvFill._a0 && rvFill._b === rvFill._b0) + ' (expected true) seen=' + rvFill.seen + ' (expected ' + rvFillSeen + ') -- every step must take the n < k branch and draw nothing');

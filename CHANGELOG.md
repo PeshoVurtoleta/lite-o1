@@ -4,6 +4,65 @@ All notable changes to `@zakkster/lite-o1` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Patch: fewer heap numbers in warm-up. Node 24 and 26 run a hot loop in a middle compiler (Maglev) before V8's top
+compiler takes it over, and there some loops of eight classes made heap numbers, seen as extra minor GCs while the loop
+warms up. Three code shapes behind that are gone. No method, type, export or result changes, and the roster stays at
+twenty-one. Some loops of these classes still allocate there: see Known issues.
+
+### Fixed
+
+In Node 24 and 26, before V8's top compiler takes the loop over:
+
+- `BucketQueue`, `TimerWheel`, `CoarseTimerWheel`: `extractMin()` / `peekMin()` and `drainDue()` no longer make heap
+  numbers from an internal list cursor. Also shown on pointer-compressed V8 (the d8 shell; the build type Chrome and
+  Electron use).
+- `BitSet` `firstSet()` / `nextSet()` no longer pass a word of 2^31 and up to a helper as a heap number; `firstSet()` is
+  also shown on pointer-compressed d8. `RankSelect`, `EliasFano` and `CoarseTimerWheel` had the same shape; no gain is
+  claimed for the first two on d8.
+- `WindowFold` and `WindowFoldUint32`: `push()`, and `query()` of an XOR window whose results stay below 2^31, no
+  longer box the combined value. No gain is claimed on d8, where the pushes already read 0.
+
+With default flags, `WindowFoldUint32` `query()` for OR and AND read 1 to 2 minor GCs per 1e6 calls and reads 0 on Node
+26 (3 runs, 2026-12-26). With V8's default flags, no loop we measured reads above 0 that read 0 before.
+
+### Tests
+
+- New `test/WarmupMaglev.test.js` (32 tests): 20 library loops and 7 library-free controls in child processes under
+  `--no-turbofan`, in two lane orders and with Maglev inlining on and off; at most 2 minor GCs per 1e6 calls in each of
+  two windows. All 20 loops fail on 1.14.1. It fails by design on Node 22, where it finds no Maglev code.
+- New `test/WindowFoldEngineParity.test.js`: both fold classes against the 1.14.0 method bodies, step by step.
+- The fold tests no longer call a private method. The combine bound now counts operand coercions and covers `query()`
+  of both classes: at most 2 combines per `push()`, 1 per `evict()`, 2 per `query()`.
+- `npm run torture`: two new lanes, `BucketQueue empty buckets` and `WindowFoldUint32 >=2^31 mask` (52 lanes, was 50).
+  They hold these states at 0 with default flags; they also read 0 on 1.14.1.
+- Bytecode budget (bytes): `BucketQueue.peekMin` 96 -> 85, `extractMin` 343 -> 338; `TimerWheel.drainDue` 322 -> 327;
+  `CoarseTimerWheel._drainBucket` 340 -> 349, `_peekNextTick` 222 -> 228; `BitSet.firstSet` 53 -> 48, `nextSet`
+  148 -> 143, `popcount` 53 -> 56, `_firstWordFrom` 427 -> 400, `_bitsetCtzAt` new, 38; `RankSelect.rank1` 293 -> 296,
+  `select1` 467 -> 473, `forEach` 82 -> 85; `WindowFold.push` 149 -> 213, `_advance` 340 -> 382, `_cmb` (70) deleted;
+  `WindowFoldUint32.push` 155 -> 192, `query` 251 -> 246, `_advance` 340 -> 355, `_cmb` (47) deleted. The "o1" stamp
+  moves 6ea4a1c4 -> d5cc896d.
+
+### Known issues
+
+What was measured to still allocate in warm-up (other loops may too), minor GCs per 1e6 calls with TurboFan off
+(`--no-turbofan`), 1 MB semi-space, darwin-arm64, Node v26.8.2 and d8 15.7.37, 2026-12-26 to 29:
+
+- `HierarchicalTimerWheel` is unchanged: drains Node 15-16, d8 11-12; cascades Node 8-16, d8 5-6. The list-cursor
+  change is not made in this class, because it cost speed there (`LEDGER.md` A2, repository only).
+- `query()` of `WindowFold` with fractional results and of `WindowFoldUint32` with results of 2^31 and up: Node 13-16
+  (was 21-22 and 85), d8 10-12.
+- With the clock past 2^31: `HierarchicalTimerWheel` Node 30-46, d8 22-35 (unchanged); `CoarseTimerWheel` Node 26
+  67-69 (was 69-71), d8 51-52 (was 52-53). On d8 `CoarseTimerWheel` also reads 1 per window with mixed delays and
+  with delay 5.
+- The loops where a `drainDue` callback throws, per 2e5 calls: `TimerWheel` and `CoarseTimerWheel` 15-16 (was 24-25),
+  `HierarchicalTimerWheel` 24-25 (unchanged).
+- d8 only: `BitSet.nextSet` on a sparse set 4; `WindowFoldUint32` XOR `query()` 6-7; `RankSelect.select1` 11,
+  `select0` 11-12; `EliasFano.access` 16-17, `nextGEQ` 44.
+- With default flags too: `EliasFano.access` returning values of 2^31 and up read 15-16 on Node 26 on 1.14.0; on d8 it
+  reads 0 in most runs. This change does not address it (`LEDGER.md` B3, repository only).
+
 ## [1.14.1] - 2026-12-26
 
 Patch: two timing-wheel defects around `clear()`. `HierarchicalTimerWheel` could hang or lose a timer after `clear()`
