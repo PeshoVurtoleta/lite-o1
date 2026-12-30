@@ -2219,23 +2219,30 @@ export class TimerWheel {
      * @param {(id:number, wheel:TimerWheel)=>void} fn
      */
     drainDue(fn) {
+        // Array fields are read once into locals to keep the bytecode small. V8 inlines
+        // _removeNode into a caller's loop only while the bytecode sum of that loop stays
+        // within 920 (Node 26.8.2). See test/WheelLoopBudget.test.js.
+        const slotOf = this._slotOf;
+        const sHead = this._sHead;
+        const sTail = this._sTail;
         const slot = this._now & this._mask;
         const draining = this._slots;               // the reserved DRAINING list identity
-        let h = this._sHead[slot];
-        if (h >= this._size || this._slotOf[h] !== slot) return; // empty / stale -> no-op
-        const dh = this._sHead[draining];
-        if (dh !== TW_NIL && dh < this._size && this._slotOf[dh] === draining) return this._drainBusy();
+        let h = sHead[slot];
+        if (h >= this._size || slotOf[h] !== slot) return; // empty / stale -> no-op
+        // The short test is false in a normal drain, so the full test stays out of the hot
+        // loop, in _drainLive.
+        if (sHead[draining] < this._size && this._drainLive()) return this._drainBusy();
         // Move the due list into the DRAINING identity + relabel each node (O(due)), so the
         // REAL slot goes empty and re-entrant schedules during fn defer to a later drain.
         // The walk ends at the stored tail, not at NIL: a cursor that ends at 0xFFFFFFFF is a
         // heap number in Maglev code. The slot is live here, so its head and tail are the two
         // ends of one chain; a wrong tail would make this loop endless.
-        const z = this._sTail[slot];
-        for (let n = h; ; n = this._next[n]) { this._slotOf[n] = draining; if (n === z) break; }
-        this._sHead[draining] = h;
-        this._sTail[draining] = z;
-        this._sHead[slot] = TW_NIL;
-        this._sTail[slot] = TW_NIL;
+        const z = sTail[slot];
+        for (let n = h; ; n = this._next[n]) { slotOf[n] = draining; if (n === z) break; }
+        sHead[draining] = h;
+        sTail[draining] = z;
+        sHead[slot] = TW_NIL;
+        sTail[slot] = TW_NIL;
         // Head-drain the DRAINING list. Re-reading the head each step is robust to a
         // re-entrant cancel of any pending node; the list only shrinks, so it terminates.
         // Two guards SELF-TERMINATE a re-entrant clear() (which bulk-zeros _size, touching
@@ -2243,7 +2250,8 @@ export class TimerWheel {
         // required:
         //   - `i >= _size` catches a PURE clear(): _size drops to 0 while the abandoned
         //     draining head keeps its draining label, so the label term alone would still
-        //     fire it and drive `--_size` NEGATIVE (fail-open).
+        //     fire it and drive `--_size` NEGATIVE (fail-open). It also ends the loop on an
+        //     empty list: TW_NIL is 0xFFFFFFFF, never below _size.
         //   - `_slotOf[i] !== draining` catches clear() + REPOPULATE in the same callback:
         //     new schedules lift _size back above the stale head index, so `i >= _size` no
         //     longer trips, but that dense index now holds a fresh REAL-slot node -- firing
@@ -2255,8 +2263,8 @@ export class TimerWheel {
         //     re-read-_size self-terminate discipline.
         try {
             for (;;) {
-                const i = this._sHead[draining];
-                if (i === TW_NIL || i >= this._size || this._slotOf[i] !== draining) break;
+                const i = sHead[draining];
+                if (i >= this._size || slotOf[i] !== draining) break;
                 const id = this._dense[i];
                 this._removeNode(i);   // unlink from the DRAINING list + swap-remove dense
                 fn(id, this);          // fired AFTER removal -> a re-entrant cancel(id) is inert
@@ -2265,6 +2273,19 @@ export class TimerWheel {
             this._restoreDrain(slot);
             throw e;
         }
+    }
+
+    /**
+     * True iff the head of the DRAINING list is a live node that still carries the DRAINING
+     * label, so the list holds un-fired timers. Cold: drainDue calls it only when the stored
+     * head is below `_size`, which is not so in a normal drain. Read the list itself. A drain
+     * that runs out of stack can leave timers in that list; the next drain that has something
+     * due must refuse, or those timers never fire.
+     * @private
+     */
+    _drainLive() {
+        const h = this._sHead[this._slots];
+        return h < this._size && this._slotOf[h] === this._slots;
     }
 
     /**
@@ -2296,7 +2317,9 @@ export class TimerWheel {
         // reserved DRAINING identity (index _slots) means un-fired due timers are pending
         // but hidden from the real-slot scan below -- advancing would strand them. After
         // any drain, completed or aborted by a throw (the catch restores), _sHead[_slots]
-        // is TW_NIL; a stale head from a pure clear()
+        // is TW_NIL, unless the drain ran out of stack: timers left there with the DRAINING
+        // label make this refuse, but a cut relabel walk can leave timers this test does not
+        // see (known defect, test/WheelStackOverflow.test.js). A stale head from a pure clear()
         // has dh >= _size or _slotOf[dh] !== _slots (won't false-trip); during fn on a
         // non-last draining node it points to the next live draining node (throws -- right);
         // on the LAST draining node it is TW_NIL (permitted -- nothing left to strand).
@@ -2393,26 +2416,33 @@ export class TimerWheel {
      * @private
      */
     _removeNode(i) {
+        // Fields in locals: smaller bytecode, so V8 can inline this (see drainDue).
+        const dense = this._dense;
+        const slotOf = this._slotOf;
+        const next = this._next;
+        const prev = this._prev;
+        const sHead = this._sHead;
+        const sTail = this._sTail;
         // Unlink i from its list (real slot or DRAINING).
-        const slot = this._slotOf[i];
-        const p = this._prev[i];
-        const nx = this._next[i];
-        if (p === TW_NIL) this._sHead[slot] = nx; else this._next[p] = nx;
-        if (nx === TW_NIL) this._sTail[slot] = p; else this._prev[nx] = p;
+        const slot = slotOf[i];
+        const p = prev[i];
+        const nx = next[i];
+        if (p === TW_NIL) sHead[slot] = nx; else next[p] = nx;
+        if (nx === TW_NIL) sTail[slot] = p; else prev[nx] = p;
         // Swap-remove the dense slot (mirrors BucketQueue.extractMin / SparseSet.delete).
         const last = --this._size;
         if (i === last) return;
-        const mk = this._dense[last];
-        const ms = this._slotOf[last];
-        this._dense[i] = mk;
+        const mk = dense[last];
+        const ms = slotOf[last];
+        dense[i] = mk;
         this._sparse[mk] = i;
-        this._slotOf[i] = ms;
-        const mp = this._prev[last];
-        const mn = this._next[last];
-        this._prev[i] = mp;
-        this._next[i] = mn;
-        if (mp === TW_NIL) this._sHead[ms] = i; else this._next[mp] = i;
-        if (mn === TW_NIL) this._sTail[ms] = i; else this._prev[mn] = i;
+        slotOf[i] = ms;
+        const mp = prev[last];
+        const mn = next[last];
+        prev[i] = mp;
+        next[i] = mn;
+        if (mp === TW_NIL) sHead[ms] = i; else next[mp] = i;
+        if (mn === TW_NIL) sTail[ms] = i; else prev[mn] = i;
     }
 
     /** @private */
@@ -2735,23 +2765,27 @@ export class HierarchicalTimerWheel {
      * @param {(id:number, wheel:HierarchicalTimerWheel)=>void} fn
      */
     drainDue(fn) {
+        // Fields in locals: smaller bytecode, for V8 inlining (see TimerWheel.drainDue).
+        const listOf = this._listOf;
+        const head = this._head;
+        const tail = this._tail;
         const slot = this._now & 0xFF;             // level-0 due list
         const draining = HTW_DRAINING;
-        let h = this._head[slot];
-        if (h >= this._size || this._listOf[h] !== slot) return; // empty / stale -> no-op
-        const dh = this._head[draining];
-        if (dh !== HTW_NIL && dh < this._size && this._listOf[dh] === draining) return this._drainBusy();
-        for (let n = h; n !== HTW_NIL; n = this._next[n]) this._listOf[n] = draining;
-        this._head[draining] = h;
-        this._tail[draining] = this._tail[slot];
-        this._head[slot] = HTW_NIL;
-        this._tail[slot] = HTW_NIL;
+        let h = head[slot];
+        if (h >= this._size || listOf[h] !== slot) return; // empty / stale -> no-op
+        // False in a normal drain; the full test is in _drainLive (see TimerWheel.drainDue).
+        if (head[draining] < this._size && this._drainLive()) return this._drainBusy();
+        for (let n = h; n !== HTW_NIL; n = this._next[n]) listOf[n] = draining;
+        head[draining] = h;
+        tail[draining] = tail[slot];
+        head[slot] = HTW_NIL;
+        tail[slot] = HTW_NIL;
         const wasBusy = this._busy;
         this._busy = true; // block a re-entrant advance() across the fired callbacks
         try {
             for (;;) {
-                const i = this._head[draining];
-                if (i === HTW_NIL || i >= this._size || this._listOf[i] !== draining) break;
+                const i = head[draining]; // NIL is never below _size: an empty list ends here
+                if (i >= this._size || listOf[i] !== draining) break;
                 const id = this._dense[i];
                 this._removeNode(i);   // unlink from the DRAINING list + swap-remove dense
                 fn(id, this);          // fired AFTER removal -> a re-entrant cancel(id) is inert
@@ -2762,6 +2796,17 @@ export class HierarchicalTimerWheel {
         } finally {
             this._busy = wasBusy;
         }
+    }
+
+    /**
+     * True iff the DRAINING head is live and still labeled DRAINING (see
+     * TimerWheel._drainLive). Read the list, never `_busy`: a drain that runs out of stack can
+     * leave timers in the list with `_busy` already false.
+     * @private
+     */
+    _drainLive() {
+        const h = this._head[HTW_DRAINING];
+        return h < this._size && this._listOf[h] === HTW_DRAINING;
     }
 
     /**
@@ -2926,25 +2971,33 @@ export class HierarchicalTimerWheel {
      * @private
      */
     _removeNode(i) {
-        const list = this._listOf[i];
-        const p = this._prev[i];
-        const nx = this._next[i];
-        if (p === HTW_NIL) this._head[list] = nx; else this._next[p] = nx;
-        if (nx === HTW_NIL) this._tail[list] = p; else this._prev[nx] = p;
+        // Fields in locals: smaller bytecode, for V8 inlining (see TimerWheel.drainDue).
+        const dense = this._dense;
+        const listOf = this._listOf;
+        const next = this._next;
+        const prev = this._prev;
+        const expiry = this._expiry;
+        const head = this._head;
+        const tail = this._tail;
+        const list = listOf[i];
+        const p = prev[i];
+        const nx = next[i];
+        if (p === HTW_NIL) head[list] = nx; else next[p] = nx;
+        if (nx === HTW_NIL) tail[list] = p; else prev[nx] = p;
         const last = --this._size;
         if (i === last) return;
-        const mk = this._dense[last];
-        const ml = this._listOf[last];
-        this._dense[i] = mk;
+        const mk = dense[last];
+        const ml = listOf[last];
+        dense[i] = mk;
         this._sparse[mk] = i;
-        this._listOf[i] = ml;
-        this._expiry[i] = this._expiry[last];
-        const mp = this._prev[last];
-        const mn = this._next[last];
-        this._prev[i] = mp;
-        this._next[i] = mn;
-        if (mp === HTW_NIL) this._head[ml] = i; else this._next[mp] = i;
-        if (mn === HTW_NIL) this._tail[ml] = i; else this._prev[mn] = i;
+        listOf[i] = ml;
+        expiry[i] = expiry[last];
+        const mp = prev[last];
+        const mn = next[last];
+        prev[i] = mp;
+        next[i] = mn;
+        if (mp === HTW_NIL) head[ml] = i; else next[mp] = i;
+        if (mn === HTW_NIL) tail[ml] = i; else prev[mn] = i;
     }
 
     /** @private */
@@ -5246,33 +5299,38 @@ export class CoarseTimerWheel {
      * this) per timer (fired AFTER removal so a re-entrant cancel(id) is inert; a (re)schedule
      * during fn lands in the now-empty real bucket and DEFERS). Empty buckets (bit clear) are a
      * no-op. A live DRAINING list at entry (a nested drainDue from inside a callback while the
-     * outer drain still has un-fired timers) throws `[lite-o1]` via the cold _drainBusy. A throw
-     * from fn is caught only to run the cold _restoreDrain (re-link the DRAINING remainder at the
-     * front of `flat`, relabel it, set the bucket's bit again, reset DRAINING to NIL) and is then
-     * rethrown as-is. O(due). @private
+     * outer drain still has un-fired timers, or timers left there by an earlier drain that ran
+     * out of stack) throws `[lite-o1]` via the cold _drainBusy. A throw from fn is caught only to
+     * run the cold _restoreDrain (re-link the DRAINING remainder at the front of `flat`, relabel
+     * it, set the bucket's bit again, reset DRAINING to NIL) and is then rethrown as-is.
+     * O(due). @private
      */
     _drainBucket(flat, fn) {
         const wi = flat >>> 5;
         const mask = 1 << (flat & 31);
         if ((this._bits[wi] & mask) === 0) return; // empty -> no-op
+        // Fields in locals: smaller bytecode, for V8 inlining (see TimerWheel.drainDue).
+        const bucketOf = this._bucketOf;
+        const head = this._head;
+        const tail = this._tail;
         const draining = COARSEWHEEL_DRAINING;
-        const dh = this._head[draining];
-        if (dh !== COARSEWHEEL_NIL && dh < this._size && this._bucketOf[dh] === draining) return this._drainBusy();
-        const h = this._head[flat];
+        // False in a normal drain; the full test is in _drainLive (see TimerWheel.drainDue).
+        if (head[draining] < this._size && this._drainLive()) return this._drainBusy();
+        const h = head[flat];
         // The walk ends at the stored tail, not at NIL: a cursor that ends at 0xFFFFFFFF is a
         // heap number in Maglev code. The bucket's bit is set here, so its head and tail are the
         // two ends of one chain; a wrong tail would make this loop endless.
-        const z = this._tail[flat];
-        for (let n = h; ; n = this._next[n]) { this._bucketOf[n] = draining; if (n === z) break; }
-        this._head[draining] = h;
-        this._tail[draining] = z;
+        const z = tail[flat];
+        for (let n = h; ; n = this._next[n]) { bucketOf[n] = draining; if (n === z) break; }
+        head[draining] = h;
+        tail[draining] = z;
         this._bits[wi] &= ~mask;               // real bucket goes empty
-        this._head[flat] = COARSEWHEEL_NIL;
-        this._tail[flat] = COARSEWHEEL_NIL;
+        head[flat] = COARSEWHEEL_NIL;
+        tail[flat] = COARSEWHEEL_NIL;
         try {
             for (;;) {
-                const i = this._head[draining];
-                if (i === COARSEWHEEL_NIL || i >= this._size || this._bucketOf[i] !== draining) break;
+                const i = head[draining]; // NIL is never below _size: an empty list ends here
+                if (i >= this._size || bucketOf[i] !== draining) break;
                 const id = this._dense[i];
                 this._removeNode(i);   // unlink from the DRAINING list + swap-remove dense
                 fn(id, this);          // fired AFTER removal -> a re-entrant cancel(id) is inert
@@ -5281,6 +5339,17 @@ export class CoarseTimerWheel {
             this._restoreDrain(flat);
             throw e;
         }
+    }
+
+    /**
+     * True iff the DRAINING head is live and still labeled DRAINING (see TimerWheel._drainLive).
+     * Read the list, never `_busy`: a drain that runs out of stack can leave timers in the list
+     * with `_busy` already false.
+     * @private
+     */
+    _drainLive() {
+        const h = this._head[COARSEWHEEL_DRAINING];
+        return h < this._size && this._bucketOf[h] === COARSEWHEEL_DRAINING;
     }
 
     /**
@@ -5293,29 +5362,37 @@ export class CoarseTimerWheel {
      * @private
      */
     _removeNode(i) {
-        const flat = this._bucketOf[i];
-        const p = this._prev[i];
-        const nx = this._next[i];
-        if (p === COARSEWHEEL_NIL) this._head[flat] = nx; else this._next[p] = nx;
-        if (nx === COARSEWHEEL_NIL) this._tail[flat] = p; else this._prev[nx] = p;
+        // Fields in locals: smaller bytecode, for V8 inlining (see TimerWheel.drainDue).
+        const dense = this._dense;
+        const bucketOf = this._bucketOf;
+        const next = this._next;
+        const prev = this._prev;
+        const fireAt = this._fireAt;
+        const head = this._head;
+        const tail = this._tail;
+        const flat = bucketOf[i];
+        const p = prev[i];
+        const nx = next[i];
+        if (p === COARSEWHEEL_NIL) head[flat] = nx; else next[p] = nx;
+        if (nx === COARSEWHEEL_NIL) tail[flat] = p; else prev[nx] = p;
         // A real bucket that just lost its only node clears its occupancy bit (DRAINING has none).
         if (p === COARSEWHEEL_NIL && nx === COARSEWHEEL_NIL && flat < COARSEWHEEL_HEADS) {
             this._bits[flat >>> 5] &= ~(1 << (flat & 31));
         }
         const last = --this._size;
         if (i === last) return;
-        const mk = this._dense[last];
-        const mb = this._bucketOf[last];
-        this._dense[i] = mk;
+        const mk = dense[last];
+        const mb = bucketOf[last];
+        dense[i] = mk;
         this._sparse[mk] = i;
-        this._bucketOf[i] = mb;
-        this._fireAt[i] = this._fireAt[last];
-        const mp = this._prev[last];
-        const mn = this._next[last];
-        this._prev[i] = mp;
-        this._next[i] = mn;
-        if (mp === COARSEWHEEL_NIL) this._head[mb] = i; else this._next[mp] = i;
-        if (mn === COARSEWHEEL_NIL) this._tail[mb] = i; else this._prev[mn] = i;
+        bucketOf[i] = mb;
+        fireAt[i] = fireAt[last];
+        const mp = prev[last];
+        const mn = next[last];
+        prev[i] = mp;
+        next[i] = mn;
+        if (mp === COARSEWHEEL_NIL) head[mb] = i; else next[mp] = i;
+        if (mn === COARSEWHEEL_NIL) tail[mb] = i; else prev[mn] = i;
     }
 
     /** @private */

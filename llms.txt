@@ -688,6 +688,25 @@ zero allocation):
 - [Symbol.iterator]()       O(size) scan, same order; ALLOCATES per protocol -- use
                             forEach for the alloc-free scan.
 
+KNOWN ISSUE, also in the released 1.13.3 to 1.14.1, not fixed yet (TimerWheel,
+HierarchicalTimerWheel, CoarseTimerWheel): a stack overflow inside a drain can lose the due
+timers. Where the stack ends decides what happens. They can be lost without an error, in the
+walk that starts a drain (TimerWheel, HierarchicalTimerWheel; CoarseTimerWheel recovers at its
+next drain if no timer is cancelled first) or in the walk that puts the list back after a
+failed drain (forced overflows have hit this one only on HierarchicalTimerWheel). Or they stay
+stranded in the unfinished drain: while another timer is due, drainDue() and advance() throw
+until clear(); with nothing else due, only TimerWheel.advance() throws, and on the other two
+wheels drainDue() does nothing and advance() moves on without an error: those timers do not
+fire, and nothing says so until another timer comes due. After a cut in either of these walks,
+schedule() and cancel() calls can leave a TimerWheel or a CoarseTimerWheel in a state where a
+later drainDue() never returns; in the released 1.13.3 to 1.14.1 this was found on
+CoarseTimerWheel only. HierarchicalTimerWheel.advance() can lose timers without an error too,
+when the stack ends while it moves timers down a level. After a "Maximum call stack size
+exceeded" out of drainDue() or advance(), call clear() or make a new wheel before any other
+call. Until then, timers scheduled later can be lost too: on HierarchicalTimerWheel, one that
+lands in the same slot. For HierarchicalTimerWheel 1.13.3 and 1.14.0 make a new wheel: clear()
+with timers pending has a defect of its own there (see its known issue).
+
 DRAIN-BEFORE-ADVANCE contract (LOCKED -- this is what buys the worst-case O(1) with NO
 max-single-op line): slot[now & MASK] IS the due set; advance() refuses to lap the wheel
 over an undrained slot (it throws fail-closed). Because a slot is never advanced past
@@ -790,6 +809,9 @@ scheduling a timer 256 or more ticks ahead could make drainDue() hang, or leave 
 never fire, shorter ones included. Rarely, a timer fired too early. In those versions create a
 new wheel instead of calling clear(), or cancel() every pending timer first.
 
+KNOWN ISSUE: a stack overflow inside a drain can lose the due timers or leave them stranded.
+See the KNOWN ISSUE under TimerWheel.
+
 ## CoarseTimerWheel
 
     new CoarseTimerWheel(universe, capacity = universe)
@@ -880,6 +902,9 @@ a drainDue-callback exception (the nested-drainDue guard is the other) -- it thr
 KNOWN ISSUE in 1.6.0 to 1.14.0, fixed in 1.14.1: when a drainDue callback called clear() and
 then scheduled a timer, that timer could fire in the same drain, before its delay. In those
 versions schedule nothing after that clear() until drainDue has returned.
+
+KNOWN ISSUE: a stack overflow inside a drain can lose the due timers or leave them stranded.
+See the KNOWN ISSUE under TimerWheel.
 
 ## RingLog
 
@@ -1668,11 +1693,13 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 
 ## Scripts
 
-- npm test           -- 1334 node:test cases (contract + boundary + differential fuzz). Includes a Maglev gate
+- npm test           -- 1364 node:test cases (contract + boundary + differential fuzz). Includes a Maglev gate
                         (test/WarmupMaglev.test.js): on Node 24 and 26, under --no-turbofan, the list-cursor loops of
                         BucketQueue, TimerWheel and CoarseTimerWheel, the bit-word loops of BitSet, RankSelect,
                         EliasFano and CoarseTimerWheel, the push loops of both window folds and the XOR query loop of
-                        WindowFoldUint32.
+                        WindowFoldUint32. test/WheelLoopBudget.test.js keeps the bytecode of one loop over each
+                        timing wheel within 920 (judged on Node 26); test/WheelStackOverflow.test.js checks what a
+                        wheel drain that runs out of stack leaves behind.
 - npm run test:types -- tsc --noEmit against O1.d.ts.
 - npm run torture    -- lite-leak + lite-gc-profiler: 0 B/op, 0 major GC, leak-free, plus a
                         scavenge-count lane (max of two windows <= 2 minor GCs; 52 lanes; WindowFoldMinFracPre

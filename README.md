@@ -1200,6 +1200,28 @@ The substrate mirrors BucketQueue's, over private `Uint32Array` columns (no publ
 
 **Worst-case, not amortized.** Unlike BucketQueue (a cursor that can jump O(gap)) or MonoDeque (a push that can pop a run), TimerWheel has no amortized asterisk: the drain-before-advance guarantee keeps a slot to one rotation's timers, so `schedule` / `cancel` / `advance(1)` are each a fixed number of pointer writes. The `now` counter is a plain double capped at 2^53 via a `>=` ceiling guard (`advance` past it throws rather than lose the integer-exactness the `(now + delay) & MASK` slot math needs). For unbounded delays, CoarseTimerWheel (the near-unbounded, approximate-fire wheel) is the right tool -- a simple wheel is FOR a bounded delay horizon.
 
+**Known issue: a stack overflow inside a drain can lose the due timers** (all three timing wheels: TimerWheel,
+HierarchicalTimerWheel, CoarseTimerWheel; also in the released 1.13.3 to 1.14.1, not fixed yet). Where the stack ends
+decides what happens:
+
+- The due timers can be lost without an error: in the walk that starts a drain (TimerWheel, HierarchicalTimerWheel;
+  CoarseTimerWheel recovers at its next drain if no timer is cancelled first), or in the walk that puts the list back
+  after a failed drain (forced overflows have hit this one only on HierarchicalTimerWheel).
+- Or they stay stranded in the unfinished drain. While another timer is due, `drainDue` and `advance` throw until
+  `clear()`. With nothing else due, only `TimerWheel.advance` throws: on the other two wheels `drainDue` does nothing
+  and `advance` moves on without an error; the stranded timers do not fire, and nothing says so until another timer
+  comes due.
+- After a cut in either of these walks, `schedule` and `cancel` calls can leave a TimerWheel or a CoarseTimerWheel in a
+  state where a later `drainDue` never returns. In the released 1.13.3 to 1.14.1 this was found on CoarseTimerWheel
+  only.
+- `HierarchicalTimerWheel.advance` can lose timers without an error too, when the stack ends while it moves timers down
+  a level.
+
+After a "Maximum call stack size exceeded" out of `drainDue` or `advance`, call `clear()` or make a new wheel before any
+other call. Until then, timers scheduled later can be lost too: on HierarchicalTimerWheel, one that lands in the same
+slot. For HierarchicalTimerWheel 1.13.3 and 1.14.0 make a new wheel: `clear()` with timers pending has a defect of its
+own there (see its known issue).
+
 ### TimerWheel API reference
 
 ```ts
@@ -1265,16 +1287,18 @@ O(1) Witness -- HierarchicalTimerWheel tick (drainDue + advance, cascading) vs a
 
   size      HierWheel ops/ms   heap ops/ms    ratio
   --------  ----------------   ------------   -----
-  1e4               35260.83       17612.25    2.00x
-  1e5               31754.77       15570.10    2.04x
+  1e4               30459.41       17120.28    1.78x
+  1e5               28731.64       12888.73    2.23x
 
-  HierWheel flatness (size >= 1e4): ~0.90   (gate >= 0.70)
-  4-ary heap foil flatness:         ~0.88   (O(log n): decays gently, gate < HierWheel flatness)
-  min HierWheel/heap ratio:         ~2.00x  (gate >= 1.50x)
-  MAX single tick (O(load) cascade, load=8e3): ~0.016 ms  vs typical O(1) tick: ~0.000004 ms  spike ~4000x  (gate >= 8x)
+  HierWheel flatness (size >= 1e4): ~0.94   (gate >= 0.70)
+  4-ary heap foil flatness:         ~0.75   (O(log n): decays gently, gate < HierWheel flatness)
+  min HierWheel/heap ratio:         ~1.78x  (gate >= 1.50x)
+  MAX single tick (O(load) cascade, load=8e3): ~0.018 ms  vs typical O(1) tick: ~0.000004 ms  spike ~4100x  (gate >= 8x)
 ```
 
-The cascading wheel's tick streams flat while a FAIR alloc-free 4-ary min-heap (O(log n) per fired timer) trails by a sustained constant factor. UNLIKE TimerWheel, it WEARS a MAX-single-op line: the witness gates the cascade spike at `>= 8x` the typical tick -- the amortized-honesty bar, this member's headline. Like BucketQueue's heap, the O(log n) foil decays gently (not the O(n) foils' 0.55 collapse), so the evidence is the throughput lead, not a foil collapse. (Absolute ops/ms is machine-specific; reproduce on your own hardware.)
+This table: one run on a quiet Apple M4 Pro, Node v26.8.2, 2026-12-30, each rate the median of 9.
+
+The cascading wheel's tick streams flat while a FAIR alloc-free 4-ary min-heap (O(log n) per fired timer) trails at both sizes, and by more at 1e5 than at 1e4. UNLIKE TimerWheel, it WEARS a MAX-single-op line: the witness gates the cascade spike at `>= 8x` the typical tick -- the amortized-honesty bar, this member's headline. Like BucketQueue's heap, the O(log n) foil decays gently (not the O(n) foils' 0.55 collapse), so the evidence is the throughput lead, not a foil collapse. (Absolute ops/ms is machine-specific; reproduce on your own hardware.)
 
 ### How HierarchicalTimerWheel works
 
@@ -1287,6 +1311,9 @@ The cascading wheel's tick streams flat while a FAIR alloc-free 4-ary min-heap (
 **Amortized, not worst-case.** A level-wrap `advance(1)` is O(bucket) -- the cascade spike -- while a normal tick is O(1). Each timer cascades at most `levels - 1` times over its life, so `advance` amortizes to O(1) per tick. Re-entrancy: `schedule` / `cancel` / `clear` from inside a fired `drainDue` callback are legal; a re-entrant `advance()` (nested, or from inside a callback) throws `[lite-o1]` (guarded by a `_busy` flag). The `now` counter is a plain double capped at `2^53` via a `>=` ceiling guard, keeping `now` and the stored `expiry` integer-exact.
 
 **Known issue in 0.10.0 to 1.14.0, fixed in 1.14.1.** After `clear()` with timers still pending, scheduling a timer 256 or more ticks ahead could make `drainDue()` hang, or leave timers that never fire, shorter ones included. Rarely, a timer fired too early. In those versions create a new wheel instead of calling `clear()`, or `cancel()` every pending timer first.
+
+**Known issue: a stack overflow inside a drain** can lose the due timers or leave them stranded. See the
+known issue under TimerWheel.
 
 ### HierarchicalTimerWheel API reference
 
@@ -1956,6 +1983,9 @@ CoarseTimerWheel is the honest Linux-4.8 non-cascading design: a far-future time
 
 **Known issue in 1.6.0 to 1.14.0, fixed in 1.14.1.** When a `drainDue` callback called `clear()` and then scheduled a timer, that timer could fire in the same drain, before its delay. In those versions schedule nothing after that `clear()` until `drainDue` has returned.
 
+**Known issue: a stack overflow inside a drain** can lose the due timers of a `CoarseTimerWheel` or leave them
+stranded. See the known issue under TimerWheel.
+
 **WindowFold** allocates its two fixed backing columns once, at construction (a `_val` `Float64Array` of raw pushed values + a `_agg` `Float64Array` of partial aggregates, both sized to the rounded power-of-two capacity):
 
 | Operation                    | Steady-state allocations |
@@ -2047,7 +2077,7 @@ WindowFoldUint32 is the BITWISE / MASKING window engine -- the sibling `WindowFo
 
 ## Testing
 
-**1334 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
+**1364 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
 
 ```bash
 npm test           # node:test cases (contract + boundary + differential fuzz)
@@ -2068,6 +2098,11 @@ npm run audit:import # import side-effect audit of O1.js (repo-only test/audit/i
 the list-cursor loops of `BucketQueue`, `TimerWheel` and `CoarseTimerWheel`, the bit-word loops of `BitSet`,
 `RankSelect`, `EliasFano` and `CoarseTimerWheel`, the push loops of the two window folds and the XOR query loop of
 `WindowFoldUint32`.
+
+Two more files cover the three timing wheels. `test/WheelLoopBudget.test.js` adds up the bytecode that V8 has to inline
+into one loop over each wheel and keeps it within its limit of 920 (judged on Node 26).
+`test/WheelStackOverflow.test.js` checks what a drain that runs out of stack leaves behind (see the known issue under
+TimerWheel).
 
 `budget` runs `bytecode-budget` from the devDependency `@zakkster/lite-utils` on one driver per member
 (`test/budget/<Member>.mjs`) against the maxima in `test/budget/limits.json`. The gated methods are each member's

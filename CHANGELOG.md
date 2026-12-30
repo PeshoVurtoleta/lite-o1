@@ -8,8 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Patch: fewer heap numbers in warm-up. Node 24 and 26 run a hot loop in a middle compiler (Maglev) before V8's top
 compiler takes it over, and there some loops of eight classes made heap numbers, seen as extra minor GCs while the loop
-warms up. Three code shapes behind that are gone. No method, type, export or result changes, and the roster stays at
-twenty-one. Some loops of these classes still allocate there: see Known issues.
+warms up. Three code shapes behind that are gone. Some loops of these classes still allocate there: see Known issues.
+The drains of the three timing wheels are also faster again: 1.13.3 had made them slower (see Changed). No method, type,
+export or result changes, and the roster stays at twenty-one.
 
 ### Fixed
 
@@ -27,8 +28,41 @@ In Node 24 and 26, before V8's top compiler takes the loop over:
 With default flags, `WindowFoldUint32` `query()` for OR and AND read 1 to 2 minor GCs per 1e6 calls and reads 0 on Node
 26 (3 runs, 2026-12-26). With V8's default flags, no loop we measured reads above 0 that read 0 before.
 
+### Changed
+
+`TimerWheel`, `HierarchicalTimerWheel`, `CoarseTimerWheel`: a tick (`drainDue()` + `advance()`) is faster again. The
+1.13.3 fix added 87 bytes of bytecode to each drain, so V8 no longer inlined the node removal into a loop that drives a
+wheel. The drain and the removal are now shorter: array fields are read once into locals, and the check for an unfinished
+drain is one compare, with the full test in a new private method, `_drainLive`. No API or result change.
+
+Speed against the code before this change, median ratio of rates (above 1 is faster), one strict run of 50 rounds,
+2026-12-29, Node 26.8.2, darwin-arm64, load 2.0 to 3.4:
+
+| Wheel | Sizes (timers) | Ratio |
+|---|---|---|
+| `TimerWheel` | 1e4, 1e5 | 1.226, 1.277 |
+| `HierarchicalTimerWheel` | 1e4, 1e5 | 1.174, 1.100 |
+| `CoarseTimerWheel` | 1e5, 1e6 | 1.092, 1.094 |
+
+- The target was the same old code without the 1.13.3 guard and `try` / `catch` (never shipped). Against it:
+  `TimerWheel` 1.015 and 1.030, `CoarseTimerWheel` 0.994 and 0.993, `HierarchicalTimerWheel` 0.928 and 0.959.
+- So `HierarchicalTimerWheel` gets only PART of the speed back: 10 to 17 % over the old code, still 4 to 7 % under the
+  target. Why is not known.
+- With 64 timers due per tick (8192 and 65536 timers) no loss showed against the old code: `TimerWheel` 1.329 and
+  1.014, `HierarchicalTimerWheel` 0.996 and 1.007.
+- `npm run witness` on the new code, one strict run, 2026-12-30: all 21 classes pass. The `HierarchicalTimerWheel` table
+  in the README now shows this run: 1.78x and 2.23x the heap at 1e4 and 1e5 timers. It replaces a table from 0.10.0
+  (2.00x and 2.04x), so the two tables are not a before / after of this change.
+
 ### Tests
 
+- New `test/WheelLoopBudget.test.js` (12 tests): the bytecode that V8 has to inline into one loop over each wheel stays
+  within 920, with `drainDue` of `HierarchicalTimerWheel` below its `advance`, and `_drainLive` is not called by those
+  loops. It is a needed condition, not proof of inlining. The sizes are judged on Node 26 only.
+- New `test/WheelStackOverflow.test.js` (18 tests): what a drain that runs out of stack leaves behind, on all three
+  wheels, with thrown points and with a real overflow. Timers left in the unfinished drain must be refused, and a guard
+  that does not read that list must fail. It also pins the silent losses of Known issues.
+- The two files add 30 tests; the suite goes from 1334 to 1364.
 - New `test/WarmupMaglev.test.js` (32 tests): 20 library loops and 7 library-free controls in child processes under
   `--no-turbofan`, in two lane orders and with Maglev inlining on and off; at most 2 minor GCs per 1e6 calls in each of
   two windows. All 20 loops fail on 1.14.1. It fails by design on Node 22, where it finds no Maglev code.
@@ -43,13 +77,44 @@ With default flags, `WindowFoldUint32` `query()` for OR and AND read 1 to 2 mino
   `select1` 467 -> 473, `forEach` 82 -> 85; `WindowFold.push` 149 -> 213, `_advance` 340 -> 382, `_cmb` (70) deleted;
   `WindowFoldUint32.push` 155 -> 192, `query` 251 -> 246, `_advance` 340 -> 355, `_cmb` (47) deleted. The "o1" stamp
   moves 6ea4a1c4 -> d5cc896d.
+- Bytecode budget for the drain change, on top of the line above: `TimerWheel.drainDue` 327 -> 263, `_removeNode`
+  288 -> 223; `HierarchicalTimerWheel.drainDue` 364 -> 301, `_removeNode` 307 -> 238; `CoarseTimerWheel._drainBucket`
+  349 -> 290, `_removeNode` 368 -> 302. The new `_drainLive` of the three wheels is listed under `dropped` (not gated:
+  it is cold). The "o1" stamp moves d5cc896d -> f66748f7.
 
 ### Known issues
 
-What was measured to still allocate in warm-up (other loops may too), minor GCs per 1e6 calls with TurboFan off
-(`--no-turbofan`), 1 MB semi-space, darwin-arm64, Node v26.8.2 and d8 15.7.37, 2026-12-26 to 29:
+**A stack overflow inside a wheel's drain can lose the due timers** (`TimerWheel`, `HierarchicalTimerWheel`,
+`CoarseTimerWheel`). Also in the released 1.13.3 to 1.14.1; not fixed here. Where the stack ends decides what happens:
 
-- `HierarchicalTimerWheel` is unchanged: drains Node 15-16, d8 11-12; cascades Node 8-16, d8 5-6. The list-cursor
+- In the walk that relabels the due list at the start of a drain: `TimerWheel` and `HierarchicalTimerWheel` can lose the
+  due timers without an error (0 to 2 of 1250 forced overflows per cell). `CoarseTimerWheel` recovers at its next
+  drain if no timer is cancelled first.
+- In the walk that puts the list back after a failed drain: the timers are lost without an error.
+  `HierarchicalTimerWheel` 275 to 550 of 1250; `TimerWheel` and `CoarseTimerWheel` 0 in that run.
+- Otherwise timers can stay stranded in the unfinished drain. While another timer is due, `drainDue()` and `advance()`
+  throw until `clear()`. With nothing else due, only `TimerWheel.advance()` throws: on the other two wheels `drainDue()`
+  does nothing and `advance()` moves on without an error, so the stranded timers do not fire and nothing says so.
+- After a cut in either walk, `schedule()` and `cancel()` calls can leave a `TimerWheel` or a `CoarseTimerWheel` in a
+  state where a later `drainDue()` never returns. In the released 1.13.3 to 1.14.1 this was found on `CoarseTimerWheel`
+  only, after a cut in the first walk. The list-cursor change under Fixed (that walk now ends at the stored tail, no
+  longer at the end of the chain) brings it to `TimerWheel` and changes which cuts lead to it on `CoarseTimerWheel`.
+  Shown with injected errors, not with a real overflow.
+- `HierarchicalTimerWheel.advance()` can lose timers without an error too, when the stack ends while it moves timers down
+  a level. Also in the released 1.13.3 to 1.14.1. Shown with an injected error, not with a real overflow.
+
+Counts: Node 26.8.2, 24.22.3 and 22.23.5, one run per cell, 2026-12-30, seen on both the old and the new drain code. The
+shares depend on the caller's frame sizes, that is, on where the stack ends. Until the fix: after a "Maximum call stack
+size exceeded" out of `drainDue()` or `advance()`, call `clear()` or make a new wheel before any other call. Until then,
+timers scheduled later can be lost too: on `HierarchicalTimerWheel`, one that lands in the same slot. For
+`HierarchicalTimerWheel` 1.13.3 and 1.14.0 make a new wheel: `clear()` with timers pending has a defect of its own there
+(fixed in 1.14.1).
+
+What was measured to still allocate in warm-up (other loops may too), minor GCs per 1e6 calls with TurboFan off
+(`--no-turbofan`), 1 MB semi-space, darwin-arm64, Node v26.8.2 and d8 15.7.37, 2026-12-26 to 29 (the wheel readings are
+from before the drain change under Changed):
+
+- `HierarchicalTimerWheel` keeps its list cursor: drains Node 15-16, d8 11-12; cascades Node 8-16, d8 5-6. The list-cursor
   change is not made in this class, because it cost speed there (`LEDGER.md` A2, repository only).
 - `query()` of `WindowFold` with fractional results and of `WindowFoldUint32` with results of 2^31 and up: Node 13-16
   (was 21-22 and 85), d8 10-12.

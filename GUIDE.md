@@ -466,7 +466,8 @@ clock -- schedule / cancel / advance(1) all WORST-CASE O(1), drainDue O(due). Th
 standalone primitive behind O(1) timer scheduling; the drain-before-advance contract is
 what removes the amortized asterisk (no cursor, no O(gap) worst case). If a `drainDue`
 callback throws, the error propagates unchanged and the not-yet-reached due timers are
-restored, so the next `drainDue` fires them (`advance` refuses until then).
+restored, so the next `drainDue` fires them (`advance` refuses until then). A stack
+overflow inside a drain is different: see the known issue under TimerWheel in `README.md`.
 
 **Reach for it when:**
 
