@@ -1124,3 +1124,39 @@ RESEARCH.md section 18. No speedup and no new member for BitSet.
 - **KN2 (docs candidate): a reachability recipe**, one BitSet per graph node, on the existing in-place `or` / `andNot` /
   `firstSet`. O(words) per reached node. README or GUIDE only, with a tested snippet, in a docs batch.
 - Unchanged: `forEach` (Q-L1) and the held clear-bit search (Q-CLEAR).
+
+## Carry-save counting for BitSet (note added 2026-12-30 from the Learning session; PARKED by the maintainer, a LEAD, not a plan)
+
+Idea: `popcount`, `intersectionSize`, `unionSize`, `differenceSize` and `symmetricDifferenceSize` count one word at a
+time. Harley-Seal (Hacker's Delight section 5-1) adds 8 consecutive words with carry-save adders and pays one SWAR
+popcount for each group of 8.
+
+Measured on `intersectionSize` only. PRELIMINARY: one host. `O1.js` at d2d5ce2 / d5cc896d, Apple M4 Pro, Node v26.8.2,
+under `quiet-lock` (host QUIET at the start, load1 2.28), 2 runs, median of 15 rounds, random sets at 50% density, all
+forms return the same count. Three compiled copies each of the copied loop, its twin and the carry-save form; the
+shipped method is one function behind 3 wrappers. The gap between the copied loop and its identical twin was at most
+10% at 32 words and at most 6% elsewhere (from times rounded to 1 ns).
+
+| words (bits) | as shipped, ns | carry-save, ns | shipped / carry-save |
+|---|---|---|---|
+| 8 (256) | 10 / 10 | 12 / 13 | 0.8 (slower) |
+| 32 (1,024) | 35 / 32 | 24 / 24 | 1.3 to 1.5 |
+| 64 (2,048) | 63 / 60 | 40 / 40 | 1.5 to 1.6 |
+| 256 (8,192) | 251 / 250 | 135 / 135 | 1.9 |
+| 1,024 (32,768) | 971 / 1017 | 520 / 536 | 1.9 |
+| 2,048 (65,536) | 1922 / 1908 | 1029 / 1028 | 1.9 |
+| 8,192 (262,144) | 8094 / 7967 | 4080 / 4075 | 2.0 |
+
+- One carry-save step on words a, b, c: `u = a ^ b; high = (a & b) | (u & c); low = u ^ c`. The total is
+  `8 * eights + 4 * pop(fours) + 2 * pop(twos) + pop(ones)`, and the last `n & 7` words go through the plain loop.
+- A batch of 31 words with byte sums was tried on a plain range count (separate runs, host PRELIMINARY, load1 5.53): 0
+  to 11% faster at 32 to 256 words, 4 to 6% slower at 2,048 and 65,536. A weaker single-compile script showed it 12 to
+  25% faster at 65,536. Carry-save beat it there and in every log from 32 words up, so it is not a candidate.
+- **Overlap with P5 / P6 (section 11).** P6 as written covers only the in-place `and` / `or` / `xor` / `andNot`, not
+  these five methods. The overlap is P5's recount inside those same loops. For sparse sets, a P6-style walk that skips
+  empty words may beat carry-save. Carry-save can also be fed only the non-empty words, in any order. Neither is
+  measured. If this lead reopens, compare them together.
+- `size` is not a reason to do this: P5 (still open) would make it O(1) (RESEARCH.md: "A carry-save array popcount does not fit `size`").
+- Small sets must keep the plain loop. The threshold is somewhere between 8 and 32 words; not measured.
+- NOT tested: x64, other Node versions, other densities, the other four methods, bytecode size and inlining in a caller.
+- **Reopens with:** a consumer that counts large sets often. Fix the kill rule before the run.
