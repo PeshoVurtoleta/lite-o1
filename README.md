@@ -1194,33 +1194,56 @@ The substrate mirrors BucketQueue's, over private `Uint32Array` columns (no publ
 - **Per node:** `_slotOf[i]` (which slot the node is in, for cancel's head/tail fixup) + `_next[i]` / `_prev[i]` (an intrusive doubly-linked FIFO list within a slot; NIL is the top uint32 `TW_NIL`).
 - **Per slot:** `_sHead[s]` / `_sTail[s]`, a STATIC array indexed `0..slots-1` -- NO free-list (one slot per ring position, nothing to allocate or exhaust).
 
-**The drain-before-advance contract.** `drainDue(fn)` fires + removes exactly the timers present in `slot[now & MASK]` at entry, O(due), calling `fn(id, wheel)` in FIFO order -- SNAPSHOT semantics. A timer (re)scheduled during a callback DEFERS to a later `drainDue` (whatever its position or sibling count -- so a self-reschedule at delay 0 fires exactly once this drain, then defers, which guarantees termination; the periodic idiom is reschedule at delay >= 1), and a timer canceled during a callback before it fires does NOT fire. The mechanism is zero-alloc: at entry the due list is moved into a reserved DRAINING identity (`_sHead`/`_sTail` are sized `slots + 1`; index `slots` is DRAINING) and the real slot goes empty (so new schedules defer there), then the DRAINING list is head-drained (re-reading its head each step survives a re-entrant cancel of any not-yet-fired node, including the immediately-following one, and a re-entrant `clear()`; the list only shrinks, so it terminates). Re-entrant schedule / cancel / clear from a callback are supported; re-entrant `advance()` is one exception (the nested-drain guard below is the other) -- it throws `[lite-o1]` fail-closed, because advancing while a drain is in flight would strand the un-fired due timers (they sit relabeled DRAINING, invisible to the real-slot emptiness scan). **A throwing callback:** the error propagates unchanged, that timer counts as fired, and the not-yet-reached due timers are re-linked at the FRONT of the real due list (ahead of any delay-0 schedule made during the failed drain), so the next `drainDue` fires them; `advance()` throws `[lite-o1]` until then and `size` stays exact. A nested `drainDue` throws a `[lite-o1]` `RangeError` (`drainDue() while an earlier drain is unfinished`) when it finds a timer due while the outer drain still has un-fired timers (e.g. `schedule(id, 0)` in the callback; on `CoarseTimerWheel` also a coarser bucket due at the same tick, while the bucket being fired still has un-fired timers (from that bucket's last callback the coarser bucket drains normally)), and the outer remainder is restored when that error leaves the callback; with nothing due it is a no-op, and from the last pending timer's callback it drains normally. `advance(ticks)` is FAIL-CLOSED generally: every slot being left behind (`slot[(now + i) & MASK]` for `i` in `0..ticks-1`) must be empty (drained), no drain may be in flight, else it throws `[lite-o1]` as a byte-identical no-op (the checks precede the `now` mutation). So `advance(1)` is worst-case O(1) (one emptiness check + a counter add), `advance(k)` is O(k) checks, and there is no silent misfire when the clock laps the wheel -- the classic simple-wheel bug is a caught error, not corruption.
+**The drain-before-advance contract.** `drainDue(fn)` fires + removes exactly the timers present in `slot[now & MASK]` at entry, O(due), calling `fn(id, wheel)` in FIFO order -- SNAPSHOT semantics. A timer (re)scheduled during a callback DEFERS to a later `drainDue` (whatever its position or sibling count -- so a self-reschedule at delay 0 fires exactly once this drain, then defers, which guarantees termination; the periodic idiom is reschedule at delay >= 1), and a timer canceled during a callback before it fires does NOT fire. The mechanism is zero-alloc: at entry the due list is moved into a reserved DRAINING identity (`_sHead`/`_sTail` are sized `slots + 1`; index `slots` is DRAINING) and the real slot goes empty (so new schedules defer there), then the DRAINING list is head-drained (re-reading its head each step survives a re-entrant cancel of any not-yet-fired node, including the immediately-following one, and a re-entrant `clear()`; the list only shrinks, so it terminates). Re-entrant schedule / cancel / clear from a callback are supported; re-entrant `advance()` is one exception (the nested-drain guard below is the other) -- it throws `[lite-o1]` fail-closed, because advancing while a drain is in flight would strand the un-fired due timers (they sit relabeled DRAINING, invisible to the real-slot emptiness scan). **A throwing callback:** the error propagates unchanged, that timer counts as fired, and the not-yet-reached due timers are re-linked at the FRONT of the real due list (ahead of any delay-0 schedule made during the failed drain), so the next `drainDue` fires them; `advance()` throws `[lite-o1]` until then and `size` stays exact. A nested `drainDue` throws a `[lite-o1]` `RangeError` (`drainDue() while an earlier drain is unfinished`) when it finds a timer due while the outer drain still has un-fired timers (e.g. `schedule(id, 0)` in the callback; on `CoarseTimerWheel` also a coarser bucket due at the same tick, while the bucket being fired still has un-fired timers (from that bucket's last callback the coarser bucket drains normally)), and the outer remainder is restored when that error leaves the callback; with nothing due it is a no-op, and from the last pending timer's callback it drains normally. A wheel stopped by a stack overflow (below) also throws, from every `drainDue` and `advance`. `advance(ticks)` is FAIL-CLOSED generally: every slot being left behind (`slot[(now + i) & MASK]` for `i` in `0..ticks-1`) must be empty (drained), no drain may be in flight, else it throws `[lite-o1]` as a byte-identical no-op (the checks precede the `now` mutation). So `advance(1)` is worst-case O(1) (one emptiness check + a counter add), `advance(k)` is O(k) checks, and there is no silent misfire when the clock laps the wheel -- the classic simple-wheel bug is a caught error, not corruption.
 
-**Why clear() is O(1) over static slots.** After `clear()`, the static `_sHead` / `_sTail` still hold stale dense indices from the prior generation -- but they are voided by the SAME `i < _size` cross-check that voids stale sparse pointers: a slot `s` is non-empty iff `_sHead[s] < _size && _slotOf[_sHead[s]] === s`. A stale head is either `>= _size` (never re-used) or points to a node no longer in slot `s`, so it reads as empty. Nothing is zeroed -- the same teachable gem as SparseSet's cross-checked clear, extended to the slot heads.
+**Why clear() is O(1) over static slots.** After `clear()`, the static `_sHead` / `_sTail` still hold stale dense indices from the prior generation -- but they are voided by the SAME `i < _size` cross-check that voids stale sparse pointers: a slot `s` is non-empty iff `_sHead[s] < _size && _slotOf[_sHead[s]] === s`. A stale head is either `>= _size` (never re-used) or points to a node no longer in slot `s`, so it reads as empty. Nothing is zeroed -- the same teachable gem as SparseSet's cross-checked clear, extended to the slot heads. `clear()` also lifts the stop after a stack overflow.
 
 **Worst-case, not amortized.** Unlike BucketQueue (a cursor that can jump O(gap)) or MonoDeque (a push that can pop a run), TimerWheel has no amortized asterisk: the drain-before-advance guarantee keeps a slot to one rotation's timers, so `schedule` / `cancel` / `advance(1)` are each a fixed number of pointer writes. The `now` counter is a plain double capped at 2^53 via a `>=` ceiling guard (`advance` past it throws rather than lose the integer-exactness the `(now + delay) & MASK` slot math needs). For unbounded delays, CoarseTimerWheel (the near-unbounded, approximate-fire wheel) is the right tool -- a simple wheel is FOR a bounded delay horizon.
 
-**Known issue: a stack overflow inside a drain can lose the due timers** (all three timing wheels: TimerWheel,
-HierarchicalTimerWheel, CoarseTimerWheel; also in the released 1.13.3 to 1.14.1, not fixed yet). Where the stack ends
-decides what happens:
+**A stack overflow stops the wheel** (all three timing wheels: TimerWheel, HierarchicalTimerWheel,
+CoarseTimerWheel). `drainDue` moves timers between lists, and so does `HierarchicalTimerWheel.advance` when it moves
+timers down a level. If the stack runs out during that work, the lists can be incomplete. The wheel then stops:
 
-- The due timers can be lost without an error: in the walk that starts a drain (TimerWheel, HierarchicalTimerWheel;
-  CoarseTimerWheel recovers at its next drain if no timer is cancelled first), or in the walk that puts the list back
-  after a failed drain (forced overflows have hit this one only on HierarchicalTimerWheel).
-- Or they stay stranded in the unfinished drain. While another timer is due, `drainDue` and `advance` throw until
-  `clear()`. With nothing else due, only `TimerWheel.advance` throws: on the other two wheels `drainDue` does nothing
-  and `advance` moves on without an error; the stranded timers do not fire, and nothing says so until another timer
-  comes due.
-- After a cut in either of these walks, `schedule` and `cancel` calls can leave a TimerWheel or a CoarseTimerWheel in a
-  state where a later `drainDue` never returns. In the released 1.13.3 to 1.14.1 this was found on CoarseTimerWheel
-  only.
-- `HierarchicalTimerWheel.advance` can lose timers without an error too, when the stack ends while it moves timers down
-  a level.
+- Every later `drainDue` and `advance` throws a `RangeError` that starts `[lite-o1] <Class> is stopped`, until
+  `clear()`. No timer is dropped without an error, and no drain runs forever. The overflow itself
+  ("Maximum call stack size exceeded") is also a `RangeError`; the `[lite-o1]` prefix tells the two apart.
+- `has`, `cancel`, `size`, `forEach` and `schedule` still work. A timer you schedule now is held, but it does not fire.
+  After `clear()`, schedule it again.
+- `CoarseTimerWheel.peekNext()` returns `now`, so a sleeping caller wakes up and meets the error. It returns -1 on an
+  empty wheel, and it never throws.
+- A timer whose callback could not be entered counts as fired, like any throwing callback.
+- If a callback catches the error of a nested drain that was cut, the drain already running can still fire the due
+  timers it holds, once each and never early. Every later `drainDue` and `advance` throws.
+- A wheel can stop although nothing was lost. An overflow that cuts no such work leaves the wheel whole and usable.
 
-After a "Maximum call stack size exceeded" out of `drainDue` or `advance`, call `clear()` or make a new wheel before any
-other call. Until then, timers scheduled later can be lost too: on HierarchicalTimerWheel, one that lands in the same
-slot. For HierarchicalTimerWheel 1.13.3 and 1.14.0 make a new wheel: `clear()` with timers pending has a defect of its
-own there (see its known issue).
+To go on, read `now`, collect the timers, `clear()` and schedule them again:
+
+```js
+function rebuild(wheel) {                    // for a TimerWheel
+    const now = wheel.now;
+    const held = [];
+    wheel.forEach((id, slot) => {
+        // slot === wheel.slots means: due now
+        held.push(id, slot === wheel.slots ? 0 : (slot - now) & (wheel.slots - 1));
+    });
+    wheel.clear();                           // the clock restarts at 0
+    for (let i = 0; i < held.length; i += 2) wheel.schedule(held[i], held[i + 1]);
+}
+// HierarchicalTimerWheel: forEach gives (id, expiry); the delay is expiry - now.
+//   If advance() was cut, `now` may already have moved: read it, and do not repeat that tick.
+// CoarseTimerWheel: forEach gives (id, fireAt); the delay is Math.min(fireAt - now, wheel.maxDelay).
+//   It is rounded up again, so it can fire later than fireAt. If maxDelay cuts the delay, it can fire before fireAt,
+//   but never before the tick you first asked for.
+```
+
+Timers of one tick can come back in another order.
+
+**Known issue in 0.9.0 to 1.14.1, fixed in Unreleased.** A stack overflow inside a drain could lose the due timers
+without an error, or leave them unfired. In `HierarchicalTimerWheel` (0.10.0 to 1.14.1) an overflow in `advance` could
+also lose timers that were moving down a level. In `CoarseTimerWheel` (1.6.0 to 1.14.1) a later `drainDue` could also
+run forever. In those versions, after a "Maximum call stack size exceeded" out of `drainDue` or `advance`, call
+`clear()` before any other call. It drops every timer; schedule them again. For `HierarchicalTimerWheel` 0.10.0 to
+1.14.0, make a new wheel instead: `clear()` with timers pending has a defect of its own there (see its known issue).
 
 ### TimerWheel API reference
 
@@ -1238,7 +1261,7 @@ cancel(id: number): boolean                 // unlink + swap-remove; true iff sc
 drainDue(fn: (id: number, wheel: TimerWheel) => void): void  // fire + remove the due slot in FIFO order; O(due)
 advance(ticks?: number): this               // step the clock (default 1); throws on an undrained slot / tick ceiling
 has(id: number): boolean                     // membership; O(1); a bad id is absent (never throws)
-clear(): void                               // O(1) empty; resets the count + the tick clock; zeroes no store
+clear(): void                               // O(1) empty; resets the count + the tick clock; lifts a stop; zeroes no store
 forEach(fn: (id: number, slot: number, wheel: TimerWheel) => void): void  // dense storage order, alloc-free
 [Symbol.iterator](): IterableIterator<number>              // dense storage order
 get size: number                             // live timer count
@@ -1249,7 +1272,7 @@ get now: number                              // the monotone tick counter
 ```
 
 - **`schedule(id, delay)`** throws `[lite-o1] id out of universe ...` for a bad id (including `-1`, `1.5`, `NaN`, `null`, a Symbol / BigInt, `id === universe`), `[lite-o1] delay out of range ...` for a delay that is not a uint32 in `[0, slots-1]`, and `[lite-o1] TimerWheel full ...` when a NEW id would exceed capacity. Every throw is a byte-identical no-op. An already-present id is an idempotent no-op (reschedule = `cancel` then `schedule`; the delay arg is still validated). `-0` aliases id `0` and delay `0` (uint32 coercion).
-- **`advance(ticks)`** throws `[lite-o1] TimerWheel advance would skip an undrained due slot ...` if a slot being left behind is non-empty (drain-before-advance), `[lite-o1] TimerWheel advance() during an in-flight drainDue ...` if called from inside a drainDue callback (it would strand the un-fired due timers), and `[lite-o1] TimerWheel tick ceiling 2^53 reached ...` when `now + ticks` would reach 2^53 -- each a byte-identical no-op. `ticks` must be a uint32 (typeof-guarded first).
+- **`advance(ticks)`** throws `[lite-o1] TimerWheel advance would skip an undrained due slot ...` if a slot being left behind is non-empty (drain-before-advance), `[lite-o1] TimerWheel advance() during an in-flight drainDue ...` if called from inside a drainDue callback (it would strand the un-fired due timers), and `[lite-o1] TimerWheel tick ceiling 2^53 reached ...` when `now + ticks` would reach 2^53 -- each a byte-identical no-op. `ticks` must be a uint32 (typeof-guarded first). After a stack overflow cut a drain, `advance` and `drainDue` throw `[lite-o1] TimerWheel is stopped ...` until `clear()`.
 - **`has(id)` / `cancel(id)`** never throw: a bad id is absent (`has` -> `false`, `cancel` -> `false`). `null` is rejected as `null`, never coerced to id `0`.
 
 **Reach for TimerWheel when** you schedule many timers against a tick clock over a bounded delay horizon -- discrete-event simulation, connection-timeout sweeps, rate limiters, retry backoff, game-loop cooldowns -- and need `schedule` / `cancel` / firing at worst-case O(1) with zero per-op allocation. **Avoid it when** your delays are unbounded / far in the future (the ring is `slots` slots -- reach for a hierarchical / hashed wheel, or a binary-heap timer queue), you need sub-tick / floating-point deadlines (a wheel is integer-tick), or your timer ids are strings / objects / huge-domain integers (the SparseSet caveat applies). See [`GUIDE.md`](./GUIDE.md) for the full reach-for / avoid / measure-it.
@@ -1296,7 +1319,8 @@ O(1) Witness -- HierarchicalTimerWheel tick (drainDue + advance, cascading) vs a
   MAX single tick (O(load) cascade, load=8e3): ~0.018 ms  vs typical O(1) tick: ~0.000004 ms  spike ~4100x  (gate >= 8x)
 ```
 
-This table: one run on a quiet Apple M4 Pro, Node v26.8.2, 2026-12-30, each rate the median of 9.
+This table: one run on a quiet Apple M4 Pro, Node v26.8.2, 2026-12-30, each rate the median of 9. It was taken before the stack
+overflow fix (Unreleased).
 
 The cascading wheel's tick streams flat while a FAIR alloc-free 4-ary min-heap (O(log n) per fired timer) trails at both sizes, and by more at 1e5 than at 1e4. UNLIKE TimerWheel, it WEARS a MAX-single-op line: the witness gates the cascade spike at `>= 8x` the typical tick -- the amortized-honesty bar, this member's headline. Like BucketQueue's heap, the O(log n) foil decays gently (not the O(n) foils' 0.55 collapse), so the evidence is the throughput lead, not a foil collapse. (Absolute ops/ms is machine-specific; reproduce on your own hardware.)
 
@@ -1312,8 +1336,9 @@ The cascading wheel's tick streams flat while a FAIR alloc-free 4-ary min-heap (
 
 **Known issue in 0.10.0 to 1.14.0, fixed in 1.14.1.** After `clear()` with timers still pending, scheduling a timer 256 or more ticks ahead could make `drainDue()` hang, or leave timers that never fire, shorter ones included. Rarely, a timer fired too early. In those versions create a new wheel instead of calling `clear()`, or `cancel()` every pending timer first.
 
-**Known issue: a stack overflow inside a drain** can lose the due timers or leave them stranded. See the
-known issue under TimerWheel.
+**Known issue in 0.10.0 to 1.14.1, fixed in Unreleased.** A stack overflow inside a drain, or inside an `advance` that
+moved timers down a level, could lose timers or leave them unfired. Now the wheel stops until `clear()`. See "A stack
+overflow stops the wheel" under TimerWheel, also for what to do in those versions.
 
 ### HierarchicalTimerWheel API reference
 
@@ -1325,14 +1350,14 @@ cancel(id: number): boolean                  // unlink + swap-remove; true iff s
 drainDue(fn: (id: number, wheel: HierarchicalTimerWheel) => void): void  // fire + remove the level-0 due list in FIFO order; O(due)
 advance(ticks?: number): this               // step the clock, cascading on a wrap; amortized O(1) per tick (O(bucket) on a wrap)
 has(id: number): boolean                     // membership; O(1); never throws
-clear(): void                                // O(1): resets the count + tick clock; zeroes no store
+clear(): void                                // O(1): resets the count + tick clock; lifts a stop; zeroes no store
 forEach(fn: (id: number, expiry: number, wheel: HierarchicalTimerWheel) => void): void  // dense storage order, alloc-free
 [Symbol.iterator](): IterableIterator<number>  // dense storage order; allocates per protocol
 // getters: size, capacity, universe, now, maxDelay (2^26 - 1)
 ```
 
 - **`schedule(id, delay)`** throws `[lite-o1] id out of universe ...` for a bad id (including `-1`, `1.5`, `NaN`, `null`, a Symbol / BigInt, `id === universe`), `[lite-o1] delay out of range [0, 67108863] ...` for a delay that is not a uint32 in `[0, 2^26)`, and `[lite-o1] HierarchicalTimerWheel full ...` when a NEW id would exceed capacity. Every throw is a byte-identical no-op. An already-present id is an idempotent no-op (reschedule = `cancel` then `schedule`). `-0` aliases id `0` and delay `0` (uint32 coercion).
-- **`advance(ticks)`** throws `[lite-o1] HierarchicalTimerWheel advance would skip an undrained due slot ...` if a level-0 slot being left behind is non-empty (drain-before-advance), `[lite-o1] HierarchicalTimerWheel advance() during an in-flight drain/advance ...` if called re-entrantly (nested, or from inside a drainDue callback -- it would strand the un-fired due timers), and `[lite-o1] HierarchicalTimerWheel tick ceiling 2^53 reached ...` when `now + ticks` would reach `2^53` -- each a byte-identical no-op for `advance(1)`. `ticks` must be a uint32 (typeof-guarded first).
+- **`advance(ticks)`** throws `[lite-o1] HierarchicalTimerWheel advance would skip an undrained due slot ...` if a level-0 slot being left behind is non-empty (drain-before-advance), `[lite-o1] HierarchicalTimerWheel advance() during an in-flight drain/advance ...` if called re-entrantly (nested, or from inside a drainDue callback -- it would strand the un-fired due timers), and `[lite-o1] HierarchicalTimerWheel tick ceiling 2^53 reached ...` when `now + ticks` would reach `2^53` -- each a byte-identical no-op for `advance(1)`. `ticks` must be a uint32 (typeof-guarded first). After a stack overflow cut a drain or a cascade, `advance` and `drainDue` throw `[lite-o1] HierarchicalTimerWheel is stopped ...` until `clear()`.
 - **`has(id)` / `cancel(id)`** never throw: a bad id is absent (`has` -> `false`, `cancel` -> `false`). `null` is rejected as `null`, never coerced to id `0`.
 
 **Reach for HierarchicalTimerWheel when** your delay horizon is WIDE but bounded (up to `2^26` ticks) -- too far for a simple TimerWheel, but you do not want a heap's O(log n) per op -- and you can tolerate a periodic cascade spike in exchange for an amortized-O(1) average. **Avoid it when** your horizon fits one rotation of a simple wheel (reach for TimerWheel -- worst-case O(1), no spike, 16 B/live), your delays are unbounded (a `delay >= 2^26` throws), or you cannot tolerate ANY per-op spike (a hard-real-time deadline on the worst single tick). See [`GUIDE.md`](./GUIDE.md) for the full reach-for / avoid / measure-it.
@@ -1983,8 +2008,10 @@ CoarseTimerWheel is the honest Linux-4.8 non-cascading design: a far-future time
 
 **Known issue in 1.6.0 to 1.14.0, fixed in 1.14.1.** When a `drainDue` callback called `clear()` and then scheduled a timer, that timer could fire in the same drain, before its delay. In those versions schedule nothing after that `clear()` until `drainDue` has returned.
 
-**Known issue: a stack overflow inside a drain** can lose the due timers of a `CoarseTimerWheel` or leave them
-stranded. See the known issue under TimerWheel.
+**Known issue in 1.6.0 to 1.14.1, fixed in Unreleased.** A stack overflow inside a drain could lose the due timers,
+leave them unfired, or make a later `drainDue` run forever. Now the wheel stops until `clear()`, and `peekNext()`
+returns `now` while it holds timers. See "A stack overflow stops the wheel" under TimerWheel, also for what to do in
+those versions.
 
 **WindowFold** allocates its two fixed backing columns once, at construction (a `_val` `Float64Array` of raw pushed values + a `_agg` `Float64Array` of partial aggregates, both sized to the rounded power-of-two capacity):
 
@@ -2077,7 +2104,7 @@ WindowFoldUint32 is the BITWISE / MASKING window engine -- the sibling `WindowFo
 
 ## Testing
 
-**1364 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
+**1412 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
 
 ```bash
 npm test           # node:test cases (contract + boundary + differential fuzz)
@@ -2101,8 +2128,8 @@ the list-cursor loops of `BucketQueue`, `TimerWheel` and `CoarseTimerWheel`, the
 
 Two more files cover the three timing wheels. `test/WheelLoopBudget.test.js` adds up the bytecode that V8 has to inline
 into one loop over each wheel and keeps it within its limit of 920 (judged on Node 26).
-`test/WheelStackOverflow.test.js` checks what a drain that runs out of stack leaves behind (see the known issue under
-TimerWheel).
+`test/WheelStackOverflow.test.js` and `test/WheelOverflowRecovery.test.js` check what a drain that runs out of stack
+leaves behind, and the way back (see "A stack overflow stops the wheel" under TimerWheel).
 
 `budget` runs `bytecode-budget` from the devDependency `@zakkster/lite-utils` on one driver per member
 (`test/budget/<Member>.mjs`) against the maxima in `test/budget/limits.json`. The gated methods are each member's

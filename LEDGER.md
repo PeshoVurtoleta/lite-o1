@@ -19,8 +19,10 @@ and `decisions/`; they are not copied here.
   df750cc1 (never committed) is that build with the same change in `HierarchicalTimerWheel` too (A2).
   The B4 and D4 readings also name probe builds V (b351f454), G (fc5cab32), H (2d9a3519), H2 (81f0e9e5) and K
   (6c415c2e): research builds in `.handoff/maglev/`, never committed. V and b53070b8 (also never committed) have the
-  same code as df750cc1 without the comments. f66748f7 is d5cc896d with the B7 change (Unreleased); f2f366ad (the build
-  that was timed and that the overflow count in B8 ran on), never committed, has its code with other comments.
+  same code as df750cc1 without the comments. f66748f7 is d5cc896d with the B7 change (Unreleased);
+  f2f366ad (the build that was timed and that the overflow count in B8 ran on), never committed, has its code with other
+  comments. 58302133 is f66748f7 with the B8 change (Unreleased); f448f87f (reviewed, never committed) is that build with
+  two comments different.
 - Unless an entry says otherwise, counts here are garbage-collection counts, not timings. Hosts: node v26.8.2 and d8
   (V8's shell) 15.7.37 with pointer compression, darwin-arm64, 2026-12-23. The B1 fix was measured on 2026-12-25, also
   on node v22.23.5 and v24.22.3.
@@ -52,6 +54,8 @@ and `decisions/`; they are not copied here.
 12. Time a hot-path change in the process of the gate that judges it. A loop timed alone in a fresh process can hide a
     loss. (A2, D5)
 13. Per-method limits do not protect a loop: add up what V8 has to inline into it. (B7)
+14. A mark that says work is unfinished is set before the work and cleared by finished work, never by unwinding.
+    (A3, B8)
 
 ## A. Refused or parked designs
 
@@ -113,8 +117,32 @@ and `decisions/`; they are not copied here.
   and `CoarseTimerWheel`, `trim` leaves 5 or 6 timers that never fire in 400 of 400 start depths, `oneM` 5 to 7. `oneN`
   loses in 787 of 1250 runs on `TimerWheel`. The oracle and the fuzz cannot see this case.
 - **Law:** read the list itself, never a flag, to know if a drain is unfinished.
-- **Gate:** `test/WheelStackOverflow.test.js`: a guard that does not read the list must fail.
+- **Gate (until 2026-12-30, replaced below):** `test/WheelStackOverflow.test.js`: a guard that does not read the list had
+  to fail.
 - **Reopen only with:** a form that passes that file and the clear() controls, with a timing run of its own.
+- **Amendment 2026-12-30 (maintainer ruling, B8):** the law above now reads: to know if a drain is unfinished, never
+  use a flag that unwinding resets. `trim`, `busy`, `oneM` and `oneN` tested `_busy`, which the overflow's own
+  unwinding had already reset. A flag that is set before the work and cleared only by finished work or `clear()` is
+  allowed (law 14).
+- **Gate (2026-12-30):** `test/WheelStackOverflow.test.js` and `test/WheelOverflowRecovery.test.js`. Their controls
+  remove the set before a walk, the set in the `catch` and the tests in `drainDue` / `advance`, and each must fail.
+
+### A4. Relabel last, without a flag (DECLINED)
+
+- **What happened:** the first idea for B8 was to link the list and store its head and tail first, and to write the
+  labels last, so that no flag was needed. It was built as `variants/idea` and run with injected cuts.
+- **Root cause:** `cancel()` after the cut moves the DRAINING head onto a node that is not relabeled yet. The list
+  then looks finished while it still holds timers.
+- **Evidence:** `.handoff/overflow-loss/variants/idea/`, `.handoff/overflow-loss/logs/run5/`, 2026-12-30, Node
+  v26.8.2, one run per build. Drains cut at every point, then random `cancel()` / `schedule()` calls. Lost, fired at a
+  wrong tick or endless (of which endless):
+  - this form: `TimerWheel` 399 (34) of 16944, `HierarchicalTimerWheel` 359 (0) of 18384, `CoarseTimerWheel` 936 (179)
+    of 37536;
+  - f66748f7 in the same runs: 9521, 13075 and 6283; the landed form 58302133: 0, 0 and 0.
+- **Law:** 14.
+- **Gate:** `test/WheelStackOverflow.test.js`: a cut that can leave the lists incomplete must be refused.
+- **Reopen only with:** a form that passes both overflow test files with `cancel()` and `schedule()` calls after the
+  cut.
 
 ## B. Defects
 
@@ -566,13 +594,20 @@ and `decisions/`; they are not copied here.
 - **Gate:** `test/WheelLoopBudget.test.js`. It is a needed condition, not proof of inlining.
 - **Reopen only with:** a red run of that file on Node 26, or an A/B of the witness process (law 12) that shows a loss.
 
-### B8. A stack overflow inside a wheel drain loses timers without an error (OPEN)
+### B8. A stack overflow inside a wheel drain loses timers without an error (FIXED in Unreleased)
 
-- **What happened:** a drain that runs out of stack can lose its due timers with no error other than the overflow itself,
-  on all three wheels. Also in the released 1.13.3 to 1.14.1. B7 does not fix it. Three outcomes:
+- **Affected:** `TimerWheel` 0.9.0 to 1.14.1, `HierarchicalTimerWheel` 0.10.0 to 1.14.1 (drain and cascade),
+  `CoarseTimerWheel` 1.6.0 to 1.14.1: timers lost without an error. Endless drain: `CoarseTimerWheel` 1.6.0 to 1.14.1;
+  on `TimerWheel` only in unreleased builds. Injected cuts, Node 26.8.2, 2026-12-30
+  (`.handoff/overflow-loss/logs/run5/`). This probe ran only 0.9.0, 0.10.0, 1.6.0, 1.13.2, 1.13.3 and 1.14.1; the older
+  probes below also ran 1.14.0 (drain only).
+- **What happened:** a drain that runs out of stack could lose its due timers with no error other than the overflow
+  itself, on all three wheels. B7 did not fix it. (The text from here to "Why it was missed" describes the builds before
+  the fix.) Three outcomes:
   - Cut in the relabel walk at the start of a drain: `TimerWheel` and `HierarchicalTimerWheel` can lose the due timers;
     `CoarseTimerWheel` recovers at its next drain if no timer is cancelled first. On `HierarchicalTimerWheel` a timer
-    scheduled later into that slot is lost too, until the cut reaches the old tail (`ENTRY` rows 1 to 5 of the test).
+    scheduled later into that slot is lost too, until the cut reaches the old tail (`ENTRY` rows 1 to 5 of the
+    test at 5f61f87).
   - Cut in the put-back walk after a failed drain: the due timers are lost.
   - Stranded: timers stay in the DRAINING list. While another timer is due, `drainDue` and `advance` throw until
     `clear()`. With nothing else due, only `TimerWheel.advance` throws; on the other two wheels `drainDue` does nothing
@@ -608,12 +643,28 @@ and `decisions/`; they are not copied here.
   Injected cuts (Node 26.8.2, `.handoff/wheel-land/logs/probe-rel.log`): the published 1.13.3, 1.14.0 and 1.14.1,
   d5cc896d and f66748f7 give the same result for each wheel and each of the three outcomes.
 - **Workaround:** after "Maximum call stack size exceeded" out of `drainDue` or `advance`, call `clear()` or make a new
-  wheel before any other call. Not `clear()` on `HierarchicalTimerWheel` 1.13.3 / 1.14.0 (B5): make a new wheel.
+  wheel before any other call. Not `clear()` on `HierarchicalTimerWheel` 0.10.0 to 1.14.0 (B5): make a new wheel.
 - **Why it was missed:** the oracle and the fuzz cannot see it.
-- **Law:** none new yet.
-- **Gate:** `test/WheelStackOverflow.test.js` refuses any other wrong outcome and pins these losses. A fix must turn the
-  pinned rows into refusals or full recovery.
-- **Reopen only with:** open. The fix is the next unit, before the next release; it needs its own timing run.
+- **Fix (2026-12-30, build 58302133):** a private flag `_torn`, set before a chain walk and before the cascades of a
+  wrap tick, cleared after the work or by `clear()`. `drainDue` and `advance` of a flagged wheel throw
+  `[lite-o1] <Class> is stopped`; `CoarseTimerWheel.peekNext()` returns `now`. `CoarseTimerWheel.clear()` empties its
+  bitmap first: a cut at that call used to leave old bits on an empty wheel (found by reading, shown with an injected
+  cut only). See ADR 0014, "Amendment 2026-12-30". No change without an overflow: a parity fuzz against f66748f7, 4000
+  seeds per wheel, 0 differences (2026-12-30).
+- **Cost (2026-12-31):** 58302133 against f66748f7, median ratio of rates [95 % interval], one strict run, 40 rounds,
+  load 1.0 to 3.0, Node v26.8.2, darwin-arm64 (`.handoff/overflow-loss/ab8/`, rule fixed before the run). NO LOSS =
+  interval from 0.95 up at both sizes; the rule cannot tell a 2 % loss from none.
+  - `TimerWheel` LOSS: 0.956 [0.949, 0.965] at 1e4 and 0.954 [0.948, 0.964] at 1e5 timers; 1e3 read 0.856 [0.844,
+    0.880], shown but not judged. With 64 timers due per tick NO LOSS: 0.992 and 1.000.
+  - `HierarchicalTimerWheel` NO LOSS (1.073, 1.055; no gain claimed). `CoarseTimerWheel` NO LOSS, with both intervals
+    under 1: 0.989 [0.984, 0.997] at 1e5 and 0.985 [0.981, 0.994] at 1e6.
+  - The cause was not looked for. The maintainer ruled on 2026-12-31 to land with this cost; a later research session
+    is to look for the cause and a cheaper form. This is the kind of A/B that B7's reopen line names; the follow-up is
+    that session.
+- **Law:** 14.
+- **Gate:** `test/WheelStackOverflow.test.js` and `test/WheelOverflowRecovery.test.js`. Both fail on f66748f7.
+- **Reopen only with:** a cut point after which a wheel drops a timer without an error, or a `drainDue` that does not
+  return.
 
 ## C. Gates that had to be given teeth
 

@@ -6,13 +6,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Patch: fewer heap numbers in warm-up. Node 24 and 26 run a hot loop in a middle compiler (Maglev) before V8's top
-compiler takes it over, and there some loops of eight classes made heap numbers, seen as extra minor GCs while the loop
-warms up. Three code shapes behind that are gone. Some loops of these classes still allocate there: see Known issues.
-The drains of the three timing wheels are also faster again: 1.13.3 had made them slower (see Changed). No method, type,
-export or result changes, and the roster stays at twenty-one.
+Patch: fewer heap numbers in warm-up, and a stack overflow inside a wheel drain no longer loses timers without an
+error (see Fixed). Node 24 and 26 run a hot loop in a middle compiler (Maglev) before V8's top compiler takes it over,
+and there some loops of eight classes made heap numbers, seen as extra minor GCs while the loop warms up. Three code
+shapes behind that are gone. Some loops of these classes still allocate there: see Known issues. The drains of the
+three timing wheels are also faster again: 1.13.3 had made them slower (see Changed; timed before the stack overflow
+fix was added; that fix makes `TimerWheel` about 4.5 % slower, and the two together were not timed). No method, type or
+export changes. Results change only after a stack overflow that cuts a wheel. The roster stays at twenty-one.
 
 ### Fixed
+
+**A stack overflow inside a wheel's drain stops the wheel; it no longer loses timers without an error.** Versions
+affected: `TimerWheel` 0.9.0 to 1.14.1, `HierarchicalTimerWheel` 0.10.0 to 1.14.1, `CoarseTimerWheel` 1.6.0 to 1.14.1.
+
+- What happened there: the due timers could be lost without an error or stay unfired. `HierarchicalTimerWheel` could
+  also lose timers when the stack ended in an `advance()` that moved them down a level. On `CoarseTimerWheel` a later
+  `drainDue()` could also run forever. A build of this release with the earlier drain changes (never released) had
+  the endless drain on `TimerWheel` too. Shown with injected errors on 0.9.0, 0.10.0, 1.6.0, 1.13.2, 1.13.3,
+  1.14.0 and 1.14.1 (Node 26.8.2, 2026-12-30; on 1.14.0 not the loss in `advance()`); no other version was run.
+- What the wheel does now: after such a cut, every `drainDue()` and `advance()` throws a `RangeError` that starts
+  `[lite-o1] <Class> is stopped`, until `clear()`. `has` / `cancel` / `size` / `forEach` / `schedule` still work, but a
+  timer scheduled then does not fire until you clear and schedule it again. `CoarseTimerWheel.peekNext()` returns `now`
+  (-1 when empty) and still never throws. A wheel can stop although nothing was lost.
+- What to do: see "A stack overflow stops the wheel" in the README (TimerWheel section).
+- Users of the versions above: after a "Maximum call stack size exceeded" out of `drainDue()` or `advance()`, call
+  `clear()` before any other call. For `HierarchicalTimerWheel` 0.10.0 to 1.14.0 make a new wheel instead: `clear()`
+  with timers pending has a defect of its own there (fixed in 1.14.1).
+- `CoarseTimerWheel.clear()` now empties its bitmap first: a stack overflow at that call could leave old bits on an
+  empty wheel (found by reading; shown with an injected error only).
 
 In Node 24 and 26, before V8's top compiler takes the loop over:
 
@@ -35,8 +56,9 @@ With default flags, `WindowFoldUint32` `query()` for OR and AND read 1 to 2 mino
 wheel. The drain and the removal are now shorter: array fields are read once into locals, and the check for an unfinished
 drain is one compare, with the full test in a new private method, `_drainLive`. No API or result change.
 
-Speed against the code before this change, median ratio of rates (above 1 is faster), one strict run of 50 rounds,
-2026-12-29, Node 26.8.2, darwin-arm64, load 2.0 to 3.4:
+Speed of this change alone, timed before the stack overflow fix (see Fixed) was added, against the code before it:
+median ratio of rates (above 1 is faster), one strict run of 50 rounds, 2026-12-29, Node 26.8.2, darwin-arm64, load
+2.0 to 3.4:
 
 | Wheel | Sizes (timers) | Ratio |
 |---|---|---|
@@ -50,19 +72,37 @@ Speed against the code before this change, median ratio of rates (above 1 is fas
   target. Why is not known.
 - With 64 timers due per tick (8192 and 65536 timers) no loss showed against the old code: `TimerWheel` 1.329 and
   1.014, `HierarchicalTimerWheel` 0.996 and 1.007.
-- `npm run witness` on the new code, one strict run, 2026-12-30: all 21 classes pass. The `HierarchicalTimerWheel` table
-  in the README now shows this run: 1.78x and 2.23x the heap at 1e4 and 1e5 timers. It replaces a table from 0.10.0
-  (2.00x and 2.04x), so the two tables are not a before / after of this change.
+- `npm run witness` on the same code, also before the stack overflow fix, one strict run, 2026-12-30: all 21 classes
+  pass. The `HierarchicalTimerWheel` table in the README now shows this run: 1.78x and 2.23x the heap at 1e4 and 1e5
+  timers. It replaces a table from 0.10.0 (2.00x and 2.04x), so the two tables are not a before / after of this
+  change.
+
+Cost of the stack overflow fix, against the same code without it: median ratio of rates (below 1 is slower), one strict
+run of 40 rounds, 2026-12-31, Node 26.8.2, darwin-arm64, load 1.0 to 3.0:
+
+| Wheel | Sizes (timers) | Ratio | 64 timers due per tick (8192, 65536) |
+|---|---|---|---|
+| `TimerWheel` | 1e4, 1e5 | 0.956, 0.954 | 0.992, 1.000 |
+| `HierarchicalTimerWheel` | 1e4, 1e5 | 1.073, 1.055 | 0.994, 1.000 |
+| `CoarseTimerWheel` | 1e5, 1e6 | 0.989, 0.985 | not run |
+
+- `TimerWheel` is about 4.5 % slower at these sizes; the cause was not looked for. At 1e3 timers the same run read
+  0.856; that size was printed, not judged. With 64 timers due per tick no loss showed.
+- The other two wheels pass the rule set before the run (95 % interval from 0.95 up). That rule cannot tell a 2 % loss
+  from none: `CoarseTimerWheel` read 1.1 and 1.5 % slower. The higher `HierarchicalTimerWheel` readings are not claimed
+  as a gain.
+- The final code was not timed against 1.14.1.
 
 ### Tests
 
 - New `test/WheelLoopBudget.test.js` (12 tests): the bytecode that V8 has to inline into one loop over each wheel stays
   within 920, with `drainDue` of `HierarchicalTimerWheel` below its `advance`, and `_drainLive` is not called by those
   loops. It is a needed condition, not proof of inlining. The sizes are judged on Node 26 only.
-- New `test/WheelStackOverflow.test.js` (18 tests): what a drain that runs out of stack leaves behind, on all three
-  wheels, with thrown points and with a real overflow. Timers left in the unfinished drain must be refused, and a guard
-  that does not read that list must fail. It also pins the silent losses of Known issues.
-- The two files add 30 tests; the suite goes from 1334 to 1364.
+- New `test/WheelStackOverflow.test.js` (22 tests): what a drain that runs out of stack leaves behind, on all three
+  wheels, with thrown points and with a real overflow. A cut that can leave the lists incomplete must be refused.
+- New `test/WheelOverflowRecovery.test.js` (44 tests): the way back with `clear()`, the cascade, `peekNext()`, and no
+  refusal without an overflow. Both overflow files fail on the code before the fix.
+- The three files add 78 tests; with all test changes of this release the suite goes from 1290 (1.14.1) to 1412.
 - New `test/WarmupMaglev.test.js` (32 tests): 20 library loops and 7 library-free controls in child processes under
   `--no-turbofan`, in two lane orders and with Maglev inlining on and off; at most 2 minor GCs per 1e6 calls in each of
   two windows. All 20 loops fail on 1.14.1. It fails by design on Node 22, where it finds no Maglev code.
@@ -81,34 +121,13 @@ Speed against the code before this change, median ratio of rates (above 1 is fas
   288 -> 223; `HierarchicalTimerWheel.drainDue` 364 -> 301, `_removeNode` 307 -> 238; `CoarseTimerWheel._drainBucket`
   349 -> 290, `_removeNode` 368 -> 302. The new `_drainLive` of the three wheels is listed under `dropped` (not gated:
   it is cold). The "o1" stamp moves d5cc896d -> f66748f7.
+- Bytecode budget for the stack overflow fix: `TimerWheel` `drainDue` 263 -> 300, `advance` 234 -> 250, `clear`
+  12 -> 17; `HierarchicalTimerWheel` `drainDue` 301 -> 338, `advance` 350 -> 376, `clear` 12 -> 17; `CoarseTimerWheel`
+  `_drainBucket` 290 -> 327, `advance` 138 -> 154, `clear` 29 -> 34, `peekNext` 10 -> 26. The new `_tornState` and
+  `_peekTorn` are listed under `dropped`. Loop sums (limit 920): `TimerWheel` 801 -> 854, `HierarchicalTimerWheel`
+  623 -> 660, `CoarseTimerWheel` 852 -> 889. The "o1" stamp moves f66748f7 -> 58302133.
 
 ### Known issues
-
-**A stack overflow inside a wheel's drain can lose the due timers** (`TimerWheel`, `HierarchicalTimerWheel`,
-`CoarseTimerWheel`). Also in the released 1.13.3 to 1.14.1; not fixed here. Where the stack ends decides what happens:
-
-- In the walk that relabels the due list at the start of a drain: `TimerWheel` and `HierarchicalTimerWheel` can lose the
-  due timers without an error (0 to 2 of 1250 forced overflows per cell). `CoarseTimerWheel` recovers at its next
-  drain if no timer is cancelled first.
-- In the walk that puts the list back after a failed drain: the timers are lost without an error.
-  `HierarchicalTimerWheel` 275 to 550 of 1250; `TimerWheel` and `CoarseTimerWheel` 0 in that run.
-- Otherwise timers can stay stranded in the unfinished drain. While another timer is due, `drainDue()` and `advance()`
-  throw until `clear()`. With nothing else due, only `TimerWheel.advance()` throws: on the other two wheels `drainDue()`
-  does nothing and `advance()` moves on without an error, so the stranded timers do not fire and nothing says so.
-- After a cut in either walk, `schedule()` and `cancel()` calls can leave a `TimerWheel` or a `CoarseTimerWheel` in a
-  state where a later `drainDue()` never returns. In the released 1.13.3 to 1.14.1 this was found on `CoarseTimerWheel`
-  only, after a cut in the first walk. The list-cursor change under Fixed (that walk now ends at the stored tail, no
-  longer at the end of the chain) brings it to `TimerWheel` and changes which cuts lead to it on `CoarseTimerWheel`.
-  Shown with injected errors, not with a real overflow.
-- `HierarchicalTimerWheel.advance()` can lose timers without an error too, when the stack ends while it moves timers down
-  a level. Also in the released 1.13.3 to 1.14.1. Shown with an injected error, not with a real overflow.
-
-Counts: Node 26.8.2, 24.22.3 and 22.23.5, one run per cell, 2026-12-30, seen on both the old and the new drain code. The
-shares depend on the caller's frame sizes, that is, on where the stack ends. Until the fix: after a "Maximum call stack
-size exceeded" out of `drainDue()` or `advance()`, call `clear()` or make a new wheel before any other call. Until then,
-timers scheduled later can be lost too: on `HierarchicalTimerWheel`, one that lands in the same slot. For
-`HierarchicalTimerWheel` 1.13.3 and 1.14.0 make a new wheel: `clear()` with timers pending has a defect of its own there
-(fixed in 1.14.1).
 
 What was measured to still allocate in warm-up (other loops may too), minor GCs per 1e6 calls with TurboFan off
 (`--no-turbofan`), 1 MB semi-space, darwin-arm64, Node v26.8.2 and d8 15.7.37, 2026-12-26 to 29 (the wheel readings are

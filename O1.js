@@ -2039,8 +2039,8 @@ const TW_MAX_TICK = 2 ** 53; // 2^53 (Number.MAX_SAFE_INTEGER + 1)
  *     `_sHead[s]` / `_sTail[s]` are the FIFO oldest / newest node in slot s; a slot s is
  *     non-empty iff `_sHead[s] < _size && _slotOf[_sHead[s]] === s`.
  *
- * O(1) `clear()` over STATIC slots via the dense cross-check: resets `_size = 0` and
- * `_now = 0`, zeroing NO store. The static `_sHead` / `_sTail` retain stale dense
+ * O(1) `clear()` over STATIC slots via the dense cross-check: resets `_size`, `_now` and
+ * `_torn`, zeroing NO store. The static `_sHead` / `_sTail` retain stale dense
  * indices from the prior generation and are voided by the SAME `i < _size`
  * cross-check that voids stale sparse entries (the SparseSet gem extended to the slot
  * heads -- identical to BucketQueue's static buckets).
@@ -2104,6 +2104,7 @@ export class TimerWheel {
         this._sHead = new Uint32Array(s + 1).fill(TW_NIL); // FIFO oldest node in slot s
         this._sTail = new Uint32Array(s + 1).fill(TW_NIL); // FIFO newest node in slot s
         this._now = 0;                            // monotone tick counter
+        this._torn = false;
     }
 
     /** Number of live timers. O(1). */
@@ -2201,6 +2202,10 @@ export class TimerWheel {
      *     own remainder as above. A harmless nested call stays as it was: an empty due slot
      *     is a no-op, and a nested call from the LAST pending timer's callback (nothing
      *     left to clobber) drains normally.
+     *   - STACK OVERFLOW: a drain that runs out of stack while it moves timers between its lists
+     *     stops the wheel. From then on drainDue() and advance() THROW `[lite-o1]` until clear();
+     *     schedule / cancel / has / forEach still work. A timer whose callback could not be
+     *     entered counts as FIRED. See _tornState.
      *
      * Mechanism (zero-alloc): at entry the due slot's whole FIFO list is MOVED into a
      * reserved DRAINING list identity (`_sHead`/`_sTail` are sized slots + 1; index
@@ -2219,6 +2224,7 @@ export class TimerWheel {
      * @param {(id:number, wheel:TimerWheel)=>void} fn
      */
     drainDue(fn) {
+        if (this._torn) return this._tornState();
         // Array fields are read once into locals to keep the bytecode small. V8 inlines
         // _removeNode into a caller's loop only while the bytecode sum of that loop stays
         // within 920 (Node 26.8.2). See test/WheelLoopBudget.test.js.
@@ -2238,11 +2244,13 @@ export class TimerWheel {
         // heap number in Maglev code. The slot is live here, so its head and tail are the two
         // ends of one chain; a wrong tail would make this loop endless.
         const z = sTail[slot];
+        this._torn = true;
         for (let n = h; ; n = this._next[n]) { slotOf[n] = draining; if (n === z) break; }
         sHead[draining] = h;
         sTail[draining] = z;
         sHead[slot] = TW_NIL;
         sTail[slot] = TW_NIL;
+        this._torn = false;
         // Head-drain the DRAINING list. Re-reading the head each step is robust to a
         // re-entrant cancel of any pending node; the list only shrinks, so it terminates.
         // Two guards SELF-TERMINATE a re-entrant clear() (which bulk-zeros _size, touching
@@ -2270,7 +2278,7 @@ export class TimerWheel {
                 fn(id, this);          // fired AFTER removal -> a re-entrant cancel(id) is inert
             }
         } catch (e) {
-            this._restoreDrain(slot);
+            if (!this._torn) { this._torn = true; this._restoreDrain(slot); }
             throw e;
         }
     }
@@ -2278,9 +2286,9 @@ export class TimerWheel {
     /**
      * True iff the head of the DRAINING list is a live node that still carries the DRAINING
      * label, so the list holds un-fired timers. Cold: drainDue calls it only when the stored
-     * head is below `_size`, which is not so in a normal drain. Read the list itself. A drain
-     * that runs out of stack can leave timers in that list; the next drain that has something
-     * due must refuse, or those timers never fire.
+     * head is below `_size`, which is not so in a normal drain. It is so in a drain started
+     * from inside a callback while the outer drain still has un-fired timers. After a drain
+     * that was cut while it moved timers, `_torn` refuses first (see _tornState).
      * @private
      */
     _drainLive() {
@@ -2301,12 +2309,14 @@ export class TimerWheel {
      * fail-closed: the due slot's un-fired timers are relabeled DRAINING (not visible to
      * the real-slot emptiness scan), so permitting advance would silently strand them and
      * defeat drain-before-advance. (schedule / cancel / clear from inside a callback stay
-     * supported -- only advance is fail-closed mid-drain.)
+     * supported -- only advance is fail-closed mid-drain.) A wheel stopped by a stack overflow
+     * also refuses, until clear() (see _tornState).
      * @param {number} [ticks=1]
      * @returns {TimerWheel} this
      */
     advance(ticks = 1) {
         if (typeof ticks !== 'number' || (ticks >>> 0) !== ticks) return this._badTicks(ticks);
+        if (this._torn) return this._tornState();
         const now = this._now;
         // >= (not >): keep `now` strictly below 2^53 so every tick stays integer-exact
         // and the `(now + delay) & MASK` slot math never aliases two ticks. Primed by a
@@ -2317,9 +2327,8 @@ export class TimerWheel {
         // reserved DRAINING identity (index _slots) means un-fired due timers are pending
         // but hidden from the real-slot scan below -- advancing would strand them. After
         // any drain, completed or aborted by a throw (the catch restores), _sHead[_slots]
-        // is TW_NIL, unless the drain ran out of stack: timers left there with the DRAINING
-        // label make this refuse, but a cut relabel walk can leave timers this test does not
-        // see (known defect, test/WheelStackOverflow.test.js). A stale head from a pure clear()
+        // is TW_NIL. After a drain that was cut while it moved timers, `_torn` refuses above:
+        // this test cannot see every timer such a drain leaves. A stale head from a pure clear()
         // has dh >= _size or _slotOf[dh] !== _slots (won't false-trip); during fn on a
         // non-last draining node it points to the next live draining node (throws -- right);
         // on the LAST draining node it is TW_NIL (permitted -- nothing left to strand).
@@ -2337,15 +2346,17 @@ export class TimerWheel {
     }
 
     /**
-     * Empty the wheel in O(1): reset the live count and the tick clock -- two scalars,
-     * touching NO backing array. Stale dense/sparse entries fail the has() cross-check,
+     * Empty the wheel in O(1): reset the live count, the tick clock and `_torn` -- three
+     * scalars, touching NO backing array. Stale dense/sparse entries fail the has() cross-check,
      * and stale static slot heads/tails fail the `head < _size && _slotOf[head] === s`
      * slot cross-check, so no store is ever zeroed (mirrors SparseSet / BucketQueue
-     * clear()). After clear() the tick clock restarts at 0.
+     * clear()). After clear() the tick clock restarts at 0. A wheel stopped by a stack
+     * overflow works again.
      */
     clear() {
         this._size = 0;
         this._now = 0;
+        this._torn = false;
     }
 
     /**
@@ -2489,7 +2500,7 @@ export class TimerWheel {
         const draining = this._slots;
         const size = this._size;
         const h = this._sHead[draining];
-        if (h === TW_NIL || h >= size || this._slotOf[h] !== draining) return;
+        if (h === TW_NIL || h >= size || this._slotOf[h] !== draining) { this._torn = false; return; }
         const t = this._sTail[draining];
         const rh = this._sHead[slot];
         const live = rh < size && this._slotOf[rh] === slot;
@@ -2499,6 +2510,24 @@ export class TimerWheel {
         this._sHead[slot] = h;
         this._sHead[draining] = TW_NIL;
         this._sTail[draining] = TW_NIL;
+        this._torn = false;
+    }
+
+    /**
+     * Cold: the refusal of a stopped wheel. `_torn` is set right before a chain walk (the
+     * relabel walk of drainDue, the put-back walk of _restoreDrain). It is cleared only when
+     * the walk and its head / tail stores are finished, or by clear(); never by a `finally`.
+     * A stack overflow can cut a walk, or the call of _restoreDrain itself, and then `_torn`
+     * stays set. No user code runs in between, so without an overflow no caller finds it set.
+     * A test of the lists is not enough: after a cut, cancel() can move the DRAINING head onto
+     * a node that is not relabeled yet. The list then looks finished while it still holds
+     * timers, and a later walk may never meet its tail. schedule / cancel / has / forEach walk
+     * no chain, so they stay usable on a stopped wheel.
+     * @private
+     */
+    _tornState() {
+        throw new RangeError('[lite-o1] TimerWheel is stopped: an earlier drainDue() ran out of stack and its ' +
+            'timer lists may be incomplete; read the timers with forEach() if needed, then call clear()');
     }
 
     /** @private */
@@ -2614,7 +2643,7 @@ const HTW_MAX_DELTA = 67108864;    // exclusive delay ceiling: 2^26 (delta in [0
  *   - Per LIST (`_head` / `_tail`, a STATIC array of length HTW_HEADS + 1): a list L is
  *     non-empty iff `_head[L] < _size && _listOf[_head[L]] === L` (the SparseSet
  *     cross-check extended to the list heads -- identical to TimerWheel's slot heads),
- *     so `clear()` resets two scalars and zeroes NO store.
+ *     so `clear()` resets three scalars and zeroes NO store.
  *
  * ID / DELAY / TICKS model: ids are integers [0, universe); delay is an integer
  * [0, 2^26); ticks is an integer [0, 2^32-1]. Every guard is typeof-first
@@ -2656,6 +2685,7 @@ export class HierarchicalTimerWheel {
         this._head = new Uint32Array(HTW_HEADS + 1).fill(HTW_NIL); // FIFO oldest node per list
         this._tail = new Uint32Array(HTW_HEADS + 1).fill(HTW_NIL); // FIFO newest node per list
         this._now = 0;                             // monotone tick counter
+        this._torn = false;
         this._busy = false;                        // guards the drain + cascade + advance region
     }
 
@@ -2762,9 +2792,14 @@ export class HierarchicalTimerWheel {
      *     own remainder as above. A harmless nested call stays as it was: an empty due slot
      *     is a no-op, and a nested call from the LAST pending timer's callback (nothing
      *     left to clobber) drains normally.
+     *   - STACK OVERFLOW: a drain that runs out of stack while it moves timers between its lists
+     *     stops the wheel. From then on drainDue() and advance() THROW `[lite-o1]` until clear();
+     *     schedule / cancel / has / forEach still work. A timer whose callback could not be
+     *     entered counts as FIRED. See TimerWheel._tornState.
      * @param {(id:number, wheel:HierarchicalTimerWheel)=>void} fn
      */
     drainDue(fn) {
+        if (this._torn) return this._tornState();
         // Fields in locals: smaller bytecode, for V8 inlining (see TimerWheel.drainDue).
         const listOf = this._listOf;
         const head = this._head;
@@ -2775,11 +2810,13 @@ export class HierarchicalTimerWheel {
         if (h >= this._size || listOf[h] !== slot) return; // empty / stale -> no-op
         // False in a normal drain; the full test is in _drainLive (see TimerWheel.drainDue).
         if (head[draining] < this._size && this._drainLive()) return this._drainBusy();
+        this._torn = true;
         for (let n = h; n !== HTW_NIL; n = this._next[n]) listOf[n] = draining;
         head[draining] = h;
         tail[draining] = tail[slot];
         head[slot] = HTW_NIL;
         tail[slot] = HTW_NIL;
+        this._torn = false;
         const wasBusy = this._busy;
         this._busy = true; // block a re-entrant advance() across the fired callbacks
         try {
@@ -2791,7 +2828,7 @@ export class HierarchicalTimerWheel {
                 fn(id, this);          // fired AFTER removal -> a re-entrant cancel(id) is inert
             }
         } catch (e) {
-            this._restoreDrain(slot);
+            if (!this._torn) { this._torn = true; this._restoreDrain(slot); }
             throw e;
         } finally {
             this._busy = wasBusy;
@@ -2800,8 +2837,8 @@ export class HierarchicalTimerWheel {
 
     /**
      * True iff the DRAINING head is live and still labeled DRAINING (see
-     * TimerWheel._drainLive). Read the list, never `_busy`: a drain that runs out of stack can
-     * leave timers in the list with `_busy` already false.
+     * TimerWheel._drainLive). Read the list, never `_busy`: `_busy` is also true in a harmless
+     * nested drain.
      * @private
      */
     _drainLive() {
@@ -2822,12 +2859,14 @@ export class HierarchicalTimerWheel {
      * (the wheel stays a valid representation at each intermediate `now`). Fails closed:
      * a non-uint32 `ticks` throws via _badTicks; `now + ticks` reaching 2^53 throws via
      * _tickCeil; a re-entrant advance (nested, or from inside a drainDue callback, seen
-     * via `_busy`) throws via _advancing.
+     * via `_busy`) throws via _advancing. A cascade that runs out of stack stops the wheel at
+     * the new `now`: drainDue() and advance() then refuse until clear() (see _tornState).
      * @param {number} [ticks=1]
      * @returns {HierarchicalTimerWheel} this
      */
     advance(ticks = 1) {
         if (typeof ticks !== 'number' || (ticks >>> 0) !== ticks) return this._badTicks(ticks);
+        if (this._torn) return this._tornState();
         if (this._busy) return this._advancing(); // nested / in-flight-drain advance is fail-closed
         if (this._now + ticks >= HTW_MAX_TICK) return this._tickCeil();
         this._busy = true;
@@ -2839,6 +2878,7 @@ export class HierarchicalTimerWheel {
                 const now = this._now + 1;
                 this._now = now;
                 if ((now & 0xFF) === 0) {
+                    this._torn = true;
                     // level 0 wrapped -> cascade level 1's now-due bucket down (and deeper
                     // on a nested wrap). A cascaded timer always re-files into a FINER level.
                     const i1 = (now >>> 8) & 0x3F;
@@ -2850,6 +2890,7 @@ export class HierarchicalTimerWheel {
                             this._cascade(HTW_L3_BASE + ((now >>> 20) & 0x3F));
                         }
                     }
+                    this._torn = false;
                 }
             }
         } finally {
@@ -2859,15 +2900,17 @@ export class HierarchicalTimerWheel {
     }
 
     /**
-     * Empty the wheel in O(1): reset the live count and the tick clock -- two scalars,
-     * touching NO backing array. Stale dense/sparse entries fail the has() cross-check,
+     * Empty the wheel in O(1): reset the live count, the tick clock and `_torn` -- three
+     * scalars, touching NO backing array. Stale dense/sparse entries fail the has() cross-check,
      * and stale static list heads/tails fail the `head < _size && _listOf[head] === L`
      * cross-check, so no store is ever zeroed (mirrors TimerWheel). After clear() the
-     * tick clock restarts at 0. Legal from inside a drainDue callback.
+     * tick clock restarts at 0, and a wheel stopped by a stack overflow works again. Legal
+     * from inside a drainDue callback.
      */
     clear() {
         this._size = 0;
         this._now = 0;
+        this._torn = false;
     }
 
     /**
@@ -3043,7 +3086,7 @@ export class HierarchicalTimerWheel {
         const draining = HTW_DRAINING;
         const size = this._size;
         const h = this._head[draining];
-        if (h === HTW_NIL || h >= size || this._listOf[h] !== draining) return;
+        if (h === HTW_NIL || h >= size || this._listOf[h] !== draining) { this._torn = false; return; }
         const t = this._tail[draining];
         const rh = this._head[slot];
         const live = rh < size && this._listOf[rh] === slot;
@@ -3052,6 +3095,18 @@ export class HierarchicalTimerWheel {
         this._head[slot] = h;
         this._head[draining] = HTW_NIL;
         this._tail[draining] = HTW_NIL;
+        this._torn = false;
+    }
+
+    /**
+     * Cold: the refusal of a stopped wheel (see TimerWheel._tornState). Here `_torn` also covers
+     * the cascades of a wrap tick in advance(): a cut there leaves timers in the outer bucket,
+     * or in no list, after `now` has moved.
+     * @private
+     */
+    _tornState() {
+        throw new RangeError('[lite-o1] HierarchicalTimerWheel is stopped: an earlier drainDue() or advance() ' +
+            'ran out of stack and its timer lists may be incomplete; read the timers with forEach() if needed, then call clear()');
     }
 
     /** @private */
@@ -4962,7 +5017,8 @@ function _cwFirstSetGE(lo, hi, start) {
  *   - Per BUCKET (`_head` / `_tail`, length HEADS + 1): index 576 is the DRAINING identity; a
  *     bucket b is non-empty iff its `_bits` bit is set (`_bits[b >>> 5] & (1 << (b & 31))`).
  *   - `_bits` (Uint32Array(18)): the per-bucket occupancy bitmap; level n occupies words
- *     [2n, 2n + 2). `clear()` is O(1): reset `_size` / `_now` + a fixed 18-word `_bits` fill.
+ *     [2n, 2n + 2). `clear()` is O(1): a fixed 18-word `_bits` fill, then reset `_size` / `_now` /
+ *     `_torn`.
  *
  * ID / DELAY / TICKS model: ids are integers [0, universe); delay is an integer
  * [0, MAX_DELAY); ticks is an integer [0, 2^32-1]. Every guard is typeof-first
@@ -5005,6 +5061,7 @@ export class CoarseTimerWheel {
         this._tail = new Uint32Array(COARSEWHEEL_HEADS + 1).fill(COARSEWHEEL_NIL); // FIFO newest per bucket
         this._bits = new Uint32Array(18);           // per-bucket occupancy bitmap (576 bits)
         this._now = 0;                              // monotone tick counter
+        this._torn = false;
         this._busy = false;                         // guards the drain region (re-entrant advance)
     }
 
@@ -5099,10 +5156,13 @@ export class CoarseTimerWheel {
     /**
      * The next tick at which any scheduled timer is due, or -1 when empty. O(1) via the bitmap:
      * a find-first-set across the 9 levels (each a fixed two-word ctz scan). Useful for a
-     * NOHZ-style caller that sleeps to the next deadline. Never throws.
+     * NOHZ-style caller that sleeps to the next deadline. Never throws. On a wheel stopped by a
+     * stack overflow the bitmap may be incomplete, so peekNext() returns the current tick while
+     * timers remain (the caller wakes up and drainDue() refuses), and -1 when none remain.
      * @returns {number} the next due (rounded fire) tick, or -1
      */
     peekNext() {
+        if (this._torn) return this._peekTorn();
         return this._peekNextTick();
     }
 
@@ -5148,6 +5208,10 @@ export class CoarseTimerWheel {
      *     remainder as above. A harmless nested call stays as it was: empty due buckets are a
      *     no-op, and a nested call from the LAST pending timer's callback (nothing left to
      *     clobber) drains normally.
+     *   - STACK OVERFLOW: a drain that runs out of stack while it moves timers between its lists
+     *     stops the wheel. From then on drainDue() and advance() THROW `[lite-o1]` until clear();
+     *     schedule / cancel / has / forEach still work. A timer whose callback could not be
+     *     entered counts as FIRED. See TimerWheel._tornState.
      * @param {(id:number, wheel:CoarseTimerWheel)=>void} fn
      */
     drainDue(fn) {
@@ -5177,12 +5241,14 @@ export class CoarseTimerWheel {
      * BYTE-IDENTICAL no-op (the check precedes the `now` mutation; drain-before-advance). Fails
      * closed: a non-uint32 `ticks` throws via _badTicks; `now + ticks` reaching 2^53 throws via
      * _tickCeil; a re-entrant advance (nested, or from inside a drainDue callback, seen via
-     * `_busy`) throws via _advancing.
+     * `_busy`) throws via _advancing. A wheel stopped by a stack overflow also refuses, until
+     * clear() (see TimerWheel._tornState).
      * @param {number} [ticks=1]
      * @returns {CoarseTimerWheel} this
      */
     advance(ticks = 1) {
         if (typeof ticks !== 'number' || (ticks >>> 0) !== ticks) return this._badTicks(ticks);
+        if (this._torn) return this._tornState();
         if (this._busy) return this._advancing(); // nested / in-flight-drain advance is fail-closed
         const now = this._now;
         if (now + ticks >= COARSEWHEEL_MAX_TICK) return this._tickCeil();
@@ -5193,16 +5259,19 @@ export class CoarseTimerWheel {
     }
 
     /**
-     * Empty the wheel in O(1): reset the live count + the tick clock (two scalars) and clear the
-     * 18-word occupancy bitmap (a FIXED fill, NOT an O(horizon) sweep). Stale dense/sparse
-     * entries fail the has() cross-check and the zeroed bitmap voids every stale bucket head, so
-     * no per-bucket store is zeroed. After clear() the tick clock restarts at 0. Legal from
-     * inside a drainDue callback.
+     * Empty the wheel in O(1): clear the 18-word occupancy bitmap (a FIXED fill, NOT an
+     * O(horizon) sweep), then reset the live count, the tick clock and `_torn` (three scalars).
+     * The fill is the only call here, so it goes first: if the stack ends there, nothing has
+     * changed. Stale dense/sparse entries fail the has() cross-check and the zeroed bitmap voids
+     * every stale bucket head, so no per-bucket store is zeroed. After clear() the tick clock
+     * restarts at 0, and a wheel stopped by a stack overflow works again. Legal from inside a
+     * drainDue callback.
      */
     clear() {
+        this._bits.fill(0);
         this._size = 0;
         this._now = 0;
-        this._bits.fill(0);
+        this._torn = false;
     }
 
     /**
@@ -5299,13 +5368,16 @@ export class CoarseTimerWheel {
      * this) per timer (fired AFTER removal so a re-entrant cancel(id) is inert; a (re)schedule
      * during fn lands in the now-empty real bucket and DEFERS). Empty buckets (bit clear) are a
      * no-op. A live DRAINING list at entry (a nested drainDue from inside a callback while the
-     * outer drain still has un-fired timers, or timers left there by an earlier drain that ran
-     * out of stack) throws `[lite-o1]` via the cold _drainBusy. A throw from fn is caught only to
-     * run the cold _restoreDrain (re-link the DRAINING remainder at the front of `flat`, relabel
-     * it, set the bucket's bit again, reset DRAINING to NIL) and is then rethrown as-is.
-     * O(due). @private
+     * outer drain still has un-fired timers) throws `[lite-o1]` via the cold _drainBusy. A throw
+     * from fn is caught only to run the cold _restoreDrain (re-link the DRAINING remainder at the
+     * front of `flat`, relabel it, set the bucket's bit again, reset DRAINING to NIL) and is then
+     * rethrown as-is. A stopped wheel refuses here, before the bit test: a stack overflow can
+     * leave timers in a bucket whose bit is clear (see TimerWheel._tornState). The refusal is
+     * not in drainDue because an outer drain goes on to coarser buckets when a callback catches
+     * the error of a nested one. O(due). @private
      */
     _drainBucket(flat, fn) {
+        if (this._torn) return this._tornState();
         const wi = flat >>> 5;
         const mask = 1 << (flat & 31);
         if ((this._bits[wi] & mask) === 0) return; // empty -> no-op
@@ -5321,12 +5393,14 @@ export class CoarseTimerWheel {
         // heap number in Maglev code. The bucket's bit is set here, so its head and tail are the
         // two ends of one chain; a wrong tail would make this loop endless.
         const z = tail[flat];
+        this._torn = true;
         for (let n = h; ; n = this._next[n]) { bucketOf[n] = draining; if (n === z) break; }
         head[draining] = h;
         tail[draining] = z;
         this._bits[wi] &= ~mask;               // real bucket goes empty
         head[flat] = COARSEWHEEL_NIL;
         tail[flat] = COARSEWHEEL_NIL;
+        this._torn = false;
         try {
             for (;;) {
                 const i = head[draining]; // NIL is never below _size: an empty list ends here
@@ -5336,15 +5410,14 @@ export class CoarseTimerWheel {
                 fn(id, this);          // fired AFTER removal -> a re-entrant cancel(id) is inert
             }
         } catch (e) {
-            this._restoreDrain(flat);
+            if (!this._torn) { this._torn = true; this._restoreDrain(flat); }
             throw e;
         }
     }
 
     /**
      * True iff the DRAINING head is live and still labeled DRAINING (see TimerWheel._drainLive).
-     * Read the list, never `_busy`: a drain that runs out of stack can leave timers in the list
-     * with `_busy` already false.
+     * Read the list, never `_busy`: `_busy` is also true in a harmless nested drain.
      * @private
      */
     _drainLive() {
@@ -5438,7 +5511,7 @@ export class CoarseTimerWheel {
         const draining = COARSEWHEEL_DRAINING;
         const size = this._size;
         const h = this._head[draining];
-        if (h === COARSEWHEEL_NIL || h >= size || this._bucketOf[h] !== draining) return;
+        if (h === COARSEWHEEL_NIL || h >= size || this._bucketOf[h] !== draining) { this._torn = false; return; }
         const t = this._tail[draining];
         const wi = flat >>> 5;
         const m = 1 << (flat & 31);
@@ -5451,6 +5524,18 @@ export class CoarseTimerWheel {
         this._bits[wi] |= m;
         this._head[draining] = COARSEWHEEL_NIL;
         this._tail[draining] = COARSEWHEEL_NIL;
+        this._torn = false;
+    }
+
+    /** Cold: the refusal of a stopped wheel (see TimerWheel._tornState). @private */
+    _tornState() {
+        throw new RangeError('[lite-o1] CoarseTimerWheel is stopped: an earlier drainDue() ran out of stack and its ' +
+            'timer lists may be incomplete; read the timers with forEach() if needed, then call clear()');
+    }
+
+    /** Cold: the peekNext() answer of a stopped wheel. @private */
+    _peekTorn() {
+        return this._size === 0 ? -1 : this._now;
     }
 
     /** @private */

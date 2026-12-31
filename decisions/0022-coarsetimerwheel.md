@@ -72,12 +72,15 @@ That is a new concession -- every prior member is exact -- so it is a docs HEADL
    A set bit marks a non-empty bucket; `advance` / `drainDue` / `peekNext` find the next
    level+bucket to service by find-first-set (the BitSet firstSet idiom -- design-parity, NOT
    a runtime dep), so no empty bucket is ever scanned and every hot op is worst-case O(1)
-   independent of the live-timer count and the delay magnitude. `clear()` is O(1): reset two
-   scalars + a fixed 18-word bitmap fill (NOT an O(horizon) sweep).
+   independent of the live-timer count and the delay magnitude. `clear()` is O(1): a fixed
+   18-word bitmap fill (NOT an O(horizon) sweep), then three scalars. The fill goes first since
+   2026-12-30: it is the only call, so a stack overflow there changes nothing.
 
 5. **Surface: expose peekNext() AND fireTimeOf(id).** `peekNext()` returns the next tick any
    timer is due (bitmap find-first-set across levels) for a NOHZ-style caller that sleeps to
-   the next deadline; -1 when empty, O(1), never throws. `fireTimeOf(id)` returns the applied
+   the next deadline; -1 when empty, O(1), never throws. On a wheel stopped by a stack overflow
+   (ADR 0014, "Amendment 2026-12-30") it returns `now` while timers remain, so the caller wakes
+   up and `drainDue` refuses. `fireTimeOf(id)` returns the applied
    (rounded) fire tick for a scheduled id so a caller can see the rounding; -1 for an absent /
    bad id, O(1), never throws. Both are queries (never throw). There is NO payload storage
    (schedule ids; keep payloads in a parallel column) and NO [Symbol.iterator] policy change

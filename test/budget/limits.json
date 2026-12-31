@@ -1,6 +1,6 @@
 {
   "node": "v26.8.2",
-  "o1": "f66748f7",
+  "o1": "58302133",
   "members": {
     "SparseSet": { "add": 151, "has": 71, "delete": 123, "clear": 7, "forEach": 39 },
     "RingDeque": { "pushFront": 96, "pushBack": 95, "popFront": 59, "popBack": 53, "peekFront": 27, "peekBack": 46, "clear": 12, "forEach": 67 },
@@ -10,14 +10,14 @@
     "RandomSet": { "add": 151, "has": 71, "delete": 123, "sample": 90, "removeRandom": 142, "clear": 7, "forEach": 39 },
     "FreqO1": { "add": 122, "increment": 576, "has": 71, "frequencyOf": 86, "peekMin": 35, "popMin": 363, "clear": 23, "forEach": 53, "_insertOne": 243, "_allocBucket": 122 },
     "BucketQueue": { "insert": 185, "decreaseKey": 415, "has": 71, "priorityOf": 88, "peekMin": 85, "extractMin": 338, "clear": 12, "forEach": 53, "_insertOne": 192 },
-    "TimerWheel": { "schedule": 164, "cancel": 86, "drainDue": 263, "advance": 234, "has": 71, "clear": 12, "forEach": 53, "_scheduleOne": 211, "_removeNode": 223 },
-    "HierarchicalTimerWheel": { "schedule": 264, "cancel": 86, "drainDue": 301, "advance": 350, "has": 71, "clear": 12, "forEach": 53, "_fileByDelta": 111, "_linkTail": 147, "_cascade": 137, "_removeNode": 238 },
+    "TimerWheel": { "schedule": 164, "cancel": 86, "drainDue": 300, "advance": 250, "has": 71, "clear": 17, "forEach": 53, "_scheduleOne": 211, "_removeNode": 223 },
+    "HierarchicalTimerWheel": { "schedule": 264, "cancel": 86, "drainDue": 338, "advance": 376, "has": 71, "clear": 17, "forEach": 53, "_fileByDelta": 111, "_linkTail": 147, "_cascade": 137, "_removeNode": 238 },
     "RingLog": { "push": 131, "oldest": 27, "newest": 46, "clear": 12, "forEach": 67 },
     "CuckooMap": { "has": 353, "delete": 217, "clear": 57, "forEach": 77, "_h1": 216, "_h2": 216, "_evict": 484, "_cuFmix32": 70 },
     "SparseTable": { "query": 188, "at": 50, "forEach": 48 },
     "BitSet": { "test": 68, "unset": 122, "toggle": 123, "clear": 71, "firstSet": 48, "nextSet": 143, "or": 71, "popcount": 56, "forEach": 46, "_markNonEmpty": 140, "_markEmpty": 153, "_firstWordFrom": 400, "_rebuildSummary": 244, "_matchOrThrow": 36, "_bitsetCtz32": 29, "_bitsetCtzAt": 38, "_bitsetPopcount32": 95, "and": 71, "intersects": 271, "isSubsetOf": 319, "equals": 296, "intersectionSize": 77, "unionSize": 77, "differenceSize": 79, "symmetricDifferenceSize": 77, "lastSet": 67, "prevSet": 157, "_lastWordTo": 446, "_bitsetMsb32": 21 },
     "AliasTable": { "sample": 129, "weightOf": 50, "forEach": 48, "clear": 11 },
-    "CoarseTimerWheel": { "schedule": 390, "cancel": 86, "peekNext": 10, "fireTimeOf": 87, "drainDue": 163, "advance": 138, "has": 71, "clear": 29, "forEach": 53, "_peekNextTick": 228, "_linkTail": 180, "_drainBucket": 290, "_removeNode": 302, "_cwFirstSetGE": 98 },
+    "CoarseTimerWheel": { "schedule": 390, "cancel": 86, "peekNext": 26, "fireTimeOf": 87, "drainDue": 163, "advance": 154, "has": 71, "clear": 34, "forEach": 53, "_peekNextTick": 228, "_linkTail": 180, "_drainBucket": 327, "_removeNode": 302, "_cwFirstSetGE": 98 },
     "WindowFold": { "push": 213, "evict": 40, "query": 305, "clear": 74, "forEach": 73, "_advance": 382, "_finishReverse": 62 },
     "RankSelect": { "access": 58, "rank1": 296, "rank0": 61, "select1": 473, "select0": 632, "forEach": 85, "_rsCtz32": 29, "_rsPopcount32": 95, "_rsSelectInWord": 40 },
     "EliasFano": { "access": 43, "nextGEQ": 286, "forEach": 42, "_valueAt": 44, "_readLow": 93 },
@@ -29,8 +29,8 @@
     "CuckooMap": { "set": "node itself compiles a function named 'set' (bytecode-budget NO-VERDICT)", "get": "node itself compiles a function named 'get' (bytecode-budget NO-VERDICT)" },
     "BitSet": { "set": "node itself compiles a function named 'set' (bytecode-budget NO-VERDICT)" },
     "Reservoir": { "get": "node itself compiles a function named 'get' (bytecode-budget NO-VERDICT)" },
-    "TimerWheel": { "_drainLive": "cold: drainDue calls it only when the DRAINING head is below _size, so the driver never compiles it" },
-    "HierarchicalTimerWheel": { "_drainLive": "cold: drainDue calls it only when the DRAINING head is below _size, so the driver never compiles it" },
-    "CoarseTimerWheel": { "_drainLive": "cold: drainDue calls it only when the DRAINING head is below _size, so the driver never compiles it" }
+    "TimerWheel": { "_drainLive": "cold: drainDue calls it only when the DRAINING head is below _size, so the driver never compiles it", "_tornState": "cold: only a wheel stopped by a stack overflow calls it, so the driver never compiles it" },
+    "HierarchicalTimerWheel": { "_drainLive": "cold: drainDue calls it only when the DRAINING head is below _size, so the driver never compiles it", "_tornState": "cold: only a wheel stopped by a stack overflow calls it, so the driver never compiles it" },
+    "CoarseTimerWheel": { "_drainLive": "cold: drainDue calls it only when the DRAINING head is below _size, so the driver never compiles it", "_tornState": "cold: only a wheel stopped by a stack overflow calls it, so the driver never compiles it", "_peekTorn": "cold: only a wheel stopped by a stack overflow calls it, so the driver never compiles it" }
   }
 }

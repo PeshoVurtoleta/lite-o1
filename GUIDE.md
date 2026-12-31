@@ -467,7 +467,9 @@ standalone primitive behind O(1) timer scheduling; the drain-before-advance cont
 what removes the amortized asterisk (no cursor, no O(gap) worst case). If a `drainDue`
 callback throws, the error propagates unchanged and the not-yet-reached due timers are
 restored, so the next `drainDue` fires them (`advance` refuses until then). A stack
-overflow inside a drain is different: see the known issue under TimerWheel in `README.md`.
+overflow inside a drain is different: the wheel stops, and `drainDue` and `advance` throw until
+`clear()`. This holds for all three timing wheels; see "A stack overflow stops the wheel" under
+TimerWheel in `README.md`.
 
 **Reach for it when:**
 

@@ -245,3 +245,36 @@ Applies to TimerWheel, HierarchicalTimerWheel and CoarseTimerWheel (see ADR 0015
   the earlier nested-drain wording above and the "one re-entrant exception" wording at the
   head of the re-entrancy and mid-drain-advance decisions: the nested-drain guard is a
   second exception.
+
+## Amendment 2026-12-30 -- a stack overflow stops the wheel
+
+Applies to TimerWheel, HierarchicalTimerWheel and CoarseTimerWheel (see ADR 0015 and 0022, and
+LEDGER B8).
+
+**Decision.** If a stack overflow cuts a `drainDue` (or a `HierarchicalTimerWheel.advance` that
+cascades) while it moves timers between lists, the wheel is stopped. Every later `drainDue` and
+`advance` throws a `[lite-o1] <Class> is stopped` `RangeError` until `clear()`. This is a second
+case of refusal next to the nested-drain guard above: the "ONLY when" of the 1.13.3 amendment
+describes the nested drain of a wheel that is not stopped. `has`, `cancel`, `size`, `forEach` and
+`schedule` still work. `CoarseTimerWheel.peekNext()` returns `now` while timers remain.
+The throw contract of 1.13.3 is otherwise unchanged: a timer whose callback could not be entered
+counts as fired.
+
+**Why a flag and not a test of the lists.** A private flag `_torn` is set before a chain walk (and
+before the cascades of a wrap tick) and is cleared only by the finished work or by `clear()`, never
+by unwinding. A test of the lists is not enough: after a cut, `cancel()` can move the DRAINING head
+onto a node that is not relabeled yet, and the list then looks finished while it still holds timers.
+
+**Declined.**
+- Relabel last: link the list first and write the labels afterwards, without a flag. It still loses
+  timers when `cancel()` follows the cut (LEDGER A4).
+- An automatic rebuild of the lists: it would break first-in-first-out order.
+
+**Consequences.**
+- A wheel can be stopped although nothing was lost. `CoarseTimerWheel` recovered by itself after a
+  cut at the start of a drain when nothing was cancelled first; now it stops too.
+- A drain that is already running when a callback swallows the error of a nested, cut drain can
+  still fire the due timers it holds, once each and never early. Every later `drainDue` and
+  `advance` refuses.
+- `clear()` now resets three scalars (`_size`, `_now`, `_torn`), not two.
+- No method, type or export change, and no change without an overflow.
