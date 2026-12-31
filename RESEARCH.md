@@ -1116,3 +1116,52 @@ because a uint32 word passed to `Math.imul` allocates in Maglev code on Node), a
 with `>>> 0`. AliasTable accepts with that word times 0x9E3779B1. Reservoir uses xoroshiro64*. Each constructor mixes
 its seed with fmix32 and a constant of its own. Accept error now: about 0.090% at 2^20 and 0.32% at 2^22 (N1_b20,
 N1_b22), about 4.2% at 2^26 (N1_b26, computed, not gated). See the amendments to ADR 0011, 0020 and 0026.
+
+## 21. Contest library intake (2026-12-31) -- one lead for SparseTable: range minimum in O(n) space
+
+Source: a list of contest and low-level C / C++ libraries, all in the Learning folder's `Resources.md` (2.1). Ideas
+only, restated; nothing is copied. `maspypy/library`, where the lead was seen, has no licence. A LEAD, not a plan: not
+reviewed, not ruled, nothing timed. No source file changed.
+
+**The lead: blocks of 32, one mask per element.**
+- **Today:** `SparseTable` keeps n x (floor(log2 n) + 2) Float64 slots (ADR 0018): 168 MB at n = 1e6.
+- **Idea:** cut the array into blocks of 32. For each element keep a 32-bit mask of the positions in its block that can
+  still be the minimum of a range ending there (the monotonic stack as bits). Build the sparse table over the block
+  minimums only. A query takes the lowest mask bit at or after `l` in the first block, the same in the last block, and
+  two overlapping table reads for the blocks between. No loop, so the query stays worst-case O(1).
+- **Space:** 12 bytes per element + the small table. The build is O(n) + O((n / 32) log n).
+
+| n | today | blocks of 32 | ratio |
+|---|---|---|---|
+| 1e3 | 0.09 MB | 0.01 MB | 6.5 |
+| 1e4 | 1.20 MB | 0.14 MB | 8.4 |
+| 1e5 | 14.40 MB | 1.50 MB | 9.6 |
+| 1e6 | 168.00 MB | 15.75 MB | 10.7 |
+| 2^26 | 15,032 MB | 1,174 MB | 12.8 |
+
+- **Checked:** an own Python probe against a plain scan, min only: 1,081,495 queries, 0 wrong. Sorted, reversed,
+  all-equal, few-value and random input, every range for n = 1 to 99, 127 to 129 and 160, random ranges for n up to
+  6,000. At most 6 value or mask reads per query (today 2). The table above is computed, not measured.
+  `.handoff/evidence/sparsetable-linear-2026-12-31/`.
+- **Not known: the speed.** More work per query, far less memory touched. Compare per size and range width, as in the
+  cache-tier curve (ROADMAP P3). Any timing run needs the maintainer's word.
+- **A build must also settle:** `kind` = max; the sign of a tie between 0 and -0 (parity with today's `query`); masks
+  kept as int32, because a uint32 word of 2^31 or more can be a heap number (LEDGER B2 and B4).
+- **Fit:** an engine change to an existing member, so the closed roster stays at 21. ADR 0018 names an O(n)-space range
+  minimum as a possible later member; its space figures, the README and the witness notes would change with this.
+- **Consumer:** none found in the suite (grep of .js, .mjs and package.json, 2026-12-31). Reopen with a user who needs
+  large tables, or on the maintainer's word.
+
+**A smaller saving, separate from the above.** Level 0 of `_table` equals `_src`, so the source is stored twice. `at`,
+`forEach` and the iterator could read level 0 instead: 8 bytes per element less (8 of 168 MB at 1e6), `query` unchanged.
+
+**Looked at, not proposed:**
+- Union-find with a difference per element (potentials): O(alpha(n)), would fit as an addition to `UnionFind`. No consumer.
+- Union-find with undo: no path compression, so `find` is O(log n). Belongs in lite-logn.
+- Sliding window open at both ends: amortized O(1) by rebalancing two stacks. `WindowFold` is first-in first-out. No consumer.
+- Disjoint sparse table: O(1) query for any associative fold on fixed data, O(n log n) space. Prefix sums cover sums.
+- Radix heap: pop is amortized O(log C), C = key width in bits. Not O(1).
+- klib `khash` / `khashl`: expected O(1) only. `CuckooMap` has the worst-case lookup.
+
+**Not read** (GitHub refused the folder listings): the data structure folders of ecnerwala, AtCoder, Neal Wu and
+spaghetti-source; parts of maspypy and ei1333. Only the top level of `bqi343/cp-notebook` was seen.
