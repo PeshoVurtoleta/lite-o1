@@ -7,3 +7,6 @@
 
 # burst handoff notes (local only)
 /.handoff/
+
+# WebStorm project files
+/.idea/
