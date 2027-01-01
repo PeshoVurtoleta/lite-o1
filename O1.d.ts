@@ -59,6 +59,7 @@ export class SparseSet {
  * or of a non-clean number (non-number or NaN; +/-Infinity accepted) throws a
  * [lite-o1] error; pop* / peek* on an empty deque return `undefined` and never
  * throw. `clear()` is O(1) and touches no store.
+ * pop* / peek* of other than a small whole number can allocate: see "Reading a number back can allocate" in the README.
  */
 export class RingDeque {
     /**
@@ -161,6 +162,7 @@ export class UnionFind {
  * or NaN value, and a seq past 2^53 throw a [lite-o1] error; `evictOlderThan`
  * rejects a non-number / NaN seq. `forEach` (alloc-free) and `[Symbol.iterator]`
  * (allocates a [value, seq] tuple per step) are the O(k) scan exceptions.
+ * value() of other than a small whole number can allocate: see "Reading a number back can allocate" in the README.
  */
 export class MonoDeque {
     /**
@@ -218,6 +220,7 @@ export class MonoDeque {
  * throw. `forEach` (alloc-free) and `[Symbol.iterator]` (allocates per protocol)
  * scan TOP -> BOTTOM (pop order). NOTE: the `ext[]` column doubles the backing
  * memory, so the 2^31 ceiling is a TYPE bound, not a size any host allocates.
+ * pop / peek / extreme of other than a small whole number can allocate: see "Reading a number back can allocate" in the README.
  */
 export class MinStack {
     /**
@@ -582,6 +585,7 @@ export class HierarchicalTimerWheel {
  * VALUE (a non-number or NaN throws [lite-o1] a byte-identical no-op; +/-Infinity
  * accepted), never on capacity. get / oldest / newest never throw (undefined out of
  * range / on empty). clear() is O(1) and touches no store.
+ * Reading back other than a small whole number (push return included) can allocate: see "Reading a number back can allocate" in the README.
  */
 export class RingLog {
     /**
@@ -640,6 +644,7 @@ export class RingLog {
  * is a byte-identical no-op). 0 is a legal key and any finite number a legal value -- emptiness
  * is a per-slot stamp compared with the live epoch, never a 0 sentinel. set typeof-guards
  * BOTH the key and value FIRST; get / has / delete never throw.
+ * get() of other than a small whole number can allocate: see "Reading a number back can allocate" in the README.
  */
 export class CuckooMap {
     /**
@@ -701,6 +706,7 @@ export class CuckooMap {
  * empty / bad-length source or a non-numeric / NaN element throws [lite-o1]); queries never
  * throw (query / at return `undefined` on a bad index). Because the query is worst-case O(1),
  * there is NO max-single-op line.
+ * query / at of other than a small whole number can allocate: see "Reading a number back can allocate" in the README.
  */
 export class SparseTable {
     /**
@@ -1071,6 +1077,7 @@ export class RankSelect {
  * a third honesty category, neither clean "expected O(1)" nor worst-case O(1). The O(n) build + the
  * succinct space are a disclosed co-headline. Build-once, query-only: no mutators. Fail closed on an
  * unsorted / out-of-range source; queries never throw.
+ * access() of a large whole number can allocate: see "Reading a number back can allocate" in the README.
  */
 export class EliasFano {
     /** @param source a SORTED (monotone non-decreasing) sequence of n non-negative integers in [0, U); U is inferred as (last value + 1). The values are ENCODED, not referenced. Throws [lite-o1] (before any alloc) on an unsorted / negative / non-integer / NaN / BigInt value, or n / U past the ceiling. */
@@ -1118,6 +1125,7 @@ export class EliasFano {
  * 64-bit draw grows with the stream (up to about 0.0000060% by 2^40 items, about 0.049% near
  * 2^53) and is disclosed; sampling is statistical, not cryptographic. Fails closed at the 2^53
  * seen-count ceiling (where the counter stops being exact) and on a non-clean value.
+ * get() of other than a small whole number can allocate: see "Reading a number back can allocate" in the README.
  */
 export class Reservoir {
     /** @param k the reservoir size (sample capacity), an integer in [1, 2^31]. EXACT, not power-of-two rounded. @param seed any integer, coerced to uint32 (default 0x9e3779b1), per-instance. Throws [lite-o1] (before any alloc) on a bad k or seed. */

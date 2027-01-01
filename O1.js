@@ -778,8 +778,10 @@ export class MonoDeque {
  * parallel `Float64Array` columns (value + a running-extreme prefix).
  *
  * push / pop / peek / extreme / clear / iterate are ALL O(1) WORST-CASE (no
- * amortization asterisk, no per-op spike) and allocate ZERO bytes after
- * construction. The trick is the second column: `ext[i]` holds the extreme of
+ * amortization asterisk, no per-op spike). The stack allocates no storage after
+ * construction. A number handed back can still allocate: with a fraction, or a number
+ * outside the small-integer range, pop / peek / extreme can make one heap number per
+ * call. The trick is the second column: `ext[i]` holds the extreme of
  * everything at or below index `i`, so it is carried forward on every push in a
  * single comparison and read straight off the top on every query:
  *
@@ -861,6 +863,10 @@ export class MinStack {
      * stack throws via _full as a byte-identical no-op (the full check precedes
      * every store). `_min` is the ctor-frozen kind flag, so no kind-string compare
      * runs per call.
+     * The extreme is chosen with v read back from its Float64Array slot, so the merged result
+     * stays a double. Chosen with v itself, a push that left the extreme unchanged could make
+     * one heap number, when that extreme was not a small whole number. A number the caller
+     * computes fresh can still become a heap number at the call when push is not inlined.
      * @param {number} v  a clean number (not NaN; +/-Infinity accepted)
      * @returns {MinStack} this
      */
@@ -868,13 +874,15 @@ export class MinStack {
         if (typeof v !== 'number' || v !== v) return this._bad(v); // v !== v -> NaN
         const n = this._n;
         if (n === this._cap) return this._full();
-        this._val[n] = v;
+        const val = this._val;
+        val[n] = v;
+        const w = val[n]; // v as a double, see above
         // ext[n] = extreme of everything at/below n: one compare against the prior
-        // prefix (or v itself at the base). No loop -> worst-case O(1).
+        // prefix (or w itself at the base). No loop -> worst-case O(1).
         const ext = this._ext;
-        ext[n] = n === 0 ? v
-            : (this._min ? (v < ext[n - 1] ? v : ext[n - 1])
-                         : (v > ext[n - 1] ? v : ext[n - 1]));
+        ext[n] = n === 0 ? w
+            : (this._min ? (w < ext[n - 1] ? w : ext[n - 1])
+                         : (w > ext[n - 1] ? w : ext[n - 1]));
         this._n = n + 1;
         return this;
     }

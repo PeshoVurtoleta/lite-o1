@@ -287,7 +287,7 @@ a heap number, which is an allocation.
   (`--max-inlined-bytecode-size=460`, d8 15.7.37 `--help`).
 - **What can still allocate, on both engines.**
   - `get` of a value that is not a small integer (a fraction, a large number, -0, an infinity). This
-    change does not touch that. The cause is not known (LEDGER B3).
+    change does not touch that. The cause was found later (LEDGER B3).
   - A large key, or a large or fractional value, that the calling loop computes or reads from a
     `Float64Array`. A plain function that V8 does not inline allocates with such arguments too, so
     a call V8 does not inline can explain part of it; which call that is was not shown. Numbers

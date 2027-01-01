@@ -22,7 +22,8 @@ and `decisions/`; they are not copied here.
   same code as df750cc1 without the comments. f66748f7 is d5cc896d with the B7 change (Unreleased);
   f2f366ad (the build that was timed and that the overflow count in B8 ran on), never committed, has its code with other
   comments. 58302133 is f66748f7 with the B8 change (Unreleased); f448f87f (reviewed, never committed) is that build with
-  two comments different.
+  two comments different. 45b97852 (never committed) is 58302133 with
+  the B9 change; 57c89bb2 (Unreleased) is the same code with one comment different.
 - Unless an entry says otherwise, counts here are garbage-collection counts, not timings. Hosts: node v26.8.2 and d8
   (V8's shell) 15.7.37 with pointer compression, darwin-arm64, 2026-12-23. The B1 fix was measured on 2026-12-25, also
   on node v22.23.5 and v24.22.3.
@@ -36,13 +37,13 @@ and `decisions/`; they are not copied here.
 
 ## 0. The laws
 
-1. Zero-GC is a claim about one engine and one code tier. Name both, and test each tier separately. (A1, B1, B2, B4)
+1. Zero-GC is a claim about one engine and one code tier. Name both, and test each tier separately. (A1, B1, B2, B3, B4)
 2. Keep a generator state word that is passed to `Math.imul` as int32 (`| 0`). (B2)
 3. Two seeds giving different output does not prove the seed is mixed. Pin the stored start words. (C1)
 4. A count that flips between two exact values is two compile states, not noise. (D1)
 5. A zero-GC probe needs a control that reads above zero before any of its numbers count. (D2)
 6. A zero-GC test needs large positive, large negative and fractional numbers, passed in and read back. With
-   small whole numbers only, it cannot see a key or a value that becomes a heap number. (B1, B3)
+   small whole numbers only, it cannot see a key or a value that becomes a heap number. (B1, B3, B9)
 7. A lane for a rare branch counts how often it reached that branch and pins the count exactly. (C2)
 8. A before / after probe prints, for each build, how many calls reached the state it measures. 0 hits = no verdict. (D3)
 9. Test whether a stored index is live before writing anything that test reads. After an O(1) `clear()` the stored
@@ -50,7 +51,7 @@ and `decisions/`; they are not copied here.
 10. After a user callback returns, re-read any state it can change, or test that it did not change. `clear()` is legal in a
     drain callback. (B6)
 11. A zero-GC lane drives two objects in turn. With one constant object V8 folds its fields, which can hide a heap
-    number. (B4)
+    number. (B3, B4, B9)
 12. Time a hot-path change in the process of the gate that judges it. A loop timed alone in a fresh process can hide a
     loss. (A2, D5)
 13. Per-method limits do not protect a loop: add up what V8 has to inline into it. (B7)
@@ -300,51 +301,64 @@ and `decisions/`; they are not copied here.
 - **Reopen only with:** a Node version where the uint32 form reads 0 under `--no-turbofan`; for the known limit, a user with
   more than 2^31 members.
 
-### B3. Reading a fractional number back can allocate one number per call (OPEN)
+### B3. Reading a number back can allocate one number per call (cause found; documented, methods unchanged)
 
 - **What happened:** with default flags, on Node and on pointer-compressed V8, a method that returns a stored number
-  can make one heap number per call when that number is fractional. With small whole numbers the `popFront`,
-  `RingLog.newest` and `CuckooMap.get` loops read 0, or 0 to 1 on Node; the others were not run with them. Results are
-  correct. Seen with each method alone in its loop: `RingDeque.popFront` and `peekFront`, `MinStack.pop` and `peek`,
-  `RingLog.newest`, `SparseTable.query`, `CuckooMap.get`, and `Reservoir.get` in one of two loops. Seen only in loops
-  that mix several calls, so not separated: `RingDeque.popBack`, `MinStack.extreme`, `MonoDeque.value`, and `RingLog`
-  `push`, `oldest` and `get`.
-- **Root cause:** not known.
-  - It is not a call that V8 failed to inline, at least for `popFront`: the inlining trace shows it inlined into the
-    loop, and the loop still allocates.
-  - In test functions without any library code, a second return path made the difference: with an early `return
-    undefined` or `return NaN` the function reads 11 to 12 on d8 and 15 to 16 on Node, without it 0. That is not a
-    rule. Another such function, `WindowFold.query`, and `SparseTable.query` on one table have more than one return
-    path and read 0. For `Reservoir.get` the caller decides: `sum += r.get(i)` reads 0, `sum += r.get(i) || 0`
-    allocates. For `popFront` too: a size check before the call (`if (d.size !== 0) sum += d.popFront()`) reads 0 on
-    both engines.
-  - So the source of a method does not tell whether it allocates, and the place inside V8 was not found.
-- **Evidence:** 2026-12-23, minor GCs per 1e6 operations, 1 MB semi-space, default flags, 5 runs per cell, build
-  d6457164 (`.handoff/archive/1.14.0/pcbox/raw/sweep.log`, `r8.log`, `t7.log`). A control that makes one number per
-  operation reads 11 to 12 on d8 and 15 to 16 on Node; a loop that only sums array elements reads 0. Outside
-  `RandomSet`, `AliasTable` and `Reservoir`, d6457164 differs from published 1.13.3 in comments only, so these figures
-  hold for 1.13.3 too; `Reservoir.get` itself is unchanged.
+  can make one heap number per call when that number is not a small whole number: a fraction, or a whole number outside
+  V8's small-integer range (from 2^31 on 64-bit Node, from 2^30 on pointer-compressed V8). Results are correct. With
+  small whole numbers the loops read 0. Run alone in a loop with two objects in turn, these allocate with fractions and
+  with large whole numbers: `RingDeque` `popFront` / `popBack` / `peekFront` / `peekBack`, `MonoDeque.value`,
+  `MinStack` `pop` / `peek` / `extreme`, `RingLog` `push` (the value it returns) / `get` / `oldest` / `newest`,
+  `CuckooMap.get`, `SparseTable` `query` / `at`, `Reservoir.get`; `EliasFano.access` with large whole numbers.
+  `MonoDeque.frontSeq` has the same shape and was not run.
+- **Root cause (found 2026-12-26):** when V8's TurboFan inlines the method, its result is one merged value:
+  `undefined` from the empty path, or the double from the typed array. V8 keeps it tagged and builds a heap number for
+  the double on every read, even if the empty path never runs, unless a later compiler phase removes it.
+  - Shown by changing only the value on that path (`undefined` and `null` allocate; a number or a throw reads 0; 5 runs
+    per cell, both engines, node v26.8.2 and d8 15.7.37, default flags), by a diagnostic build of the library, and in
+    the final graph, where the heap number is built from the load.
+  - A call that V8 does not inline allocates too.
+  - **No shape tried with the same API is a lasting fix:** an empty path that V8 has never run reads 0, but empty reads
+    can bring the allocation back (64 early ones, or one per 1000, did), `RingLog.push` cannot use it, and nothing
+    helps when the call is not inlined.
+  - **What helps the caller, first choice:** small slot numbers in the structure, the values in the caller's own
+    `Float64Array`; the caller hands out and reuses the slots. It reads 0 on both engines, also with inlining off and in
+    Maglev code. One exception: a helper of the caller's own that returns the fractional value and is not inlined. Not
+    for classes that order by value (`MonoDeque`, `MinStack.extreme`, `SparseTable.query`), not for `EliasFano` (it
+    stores the sorted numbers themselves) and not for `Reservoir` (`add` does not say which item it drops).
+  - **Second choice, advice only:** `if (q.size !== 0) x = q.popFront()` reads 0 only when V8 inlines the read (the
+    object in one local, one check per read, no call in between, the result not merged with `undefined` / `null`). In
+    Maglev code on Node, or with inlining off, it allocates. So does `size > 0`. It is only for reads that need a
+    non-empty structure (`pop*`, `peek*`, `extreme`, `value`, `oldest`, `newest`): `has` before `CuckooMap.get`, and an
+    index check before `RingLog.get` or `Reservoir.get` with large whole numbers, read 15-16 on Node
+    (`.handoff/qfrac/raw/r3.log`, `r8.log`).
+  - `SparseTable.query` has no reliable pattern.
+- **Evidence:** 2027-01-01, build 45b97852, node v26.8.2 and d8 15.7.37, default flags, 1 MB semi-space, each method
+  alone in its loop, two objects in turn, minor GCs per 1e6 operations, two windows a run, 5 runs per cell, 2 for small
+  whole numbers (`.handoff/minstack-push/logs/run-C.out`). A control that makes one number per operation reads 15-16 on
+  Node and 11-12 on d8.
 
-  | loop, fractional values unless named | d8 | Node |
+  | values | Node | d8 |
   |---|---|---|
-  | `RingDeque` pushBack + popFront; peekFront | 11-12 | 15-16 |
-  | `RingDeque` pushBack + popFront, small whole numbers | 0 | 0-1 |
-  | `RingDeque` pushBack, nothing read back | 0 | 0 |
-  | `MinStack` push + pop; peek | 11-12 | 15 |
-  | `RingLog` push + newest | 11-12 | 15-16 |
-  | `SparseTable` query, two tables in turn | 11-12 | 15-16 |
-  | `SparseTable` query + at, one table | 0 | 0 |
-  | `CuckooMap` get | 11-12 | 15 |
-  | `Reservoir` get, `sum += r.get(i)` | 0 | 0 |
-  | `Reservoir` get, `sum += r.get(i) \|\| 0` | 11-12 | 15 |
+  | fractions, the 16 `RingDeque` to `Reservoir` loops above | 15-16 | 11-12 |
+  | whole numbers past 5e9, the same loops | 15-16 | 11-12 |
+  | small whole numbers, the same loops | 0 | 0 |
+  | `EliasFano.access`, large whole numbers | 15 | 11-12 |
 
-- **Not measured:** large whole numbers, except for `CuckooMap.get` on a research build: 5e9 and up, -0 and Infinity
-  read 11 to 12 on d8 and 15 on Node (3 runs, `review-r2/r1.log`). No fix was tried. Speed was not measured.
-- **Law:** 6.
-- **Gate:** none. The torture lanes of these methods store small whole numbers or drop the result, so they cannot see
-  it.
-- **Reopen only with:** still open. It moves with a method shape that reads 0 in these loops, or with the allocating
-  place shown in V8.
+  A 0 from a loop over ONE constant object is not proof. Earlier readings, 2026-12-23, build d6457164, fractions, 5
+  runs per cell (`.handoff/archive/1.14.0/pcbox/raw/sweep.log`, `r8.log`, `t7.log`): `SparseTable` query + at on one
+  table read 0 on both engines (two tables in turn: 11-12 on d8, 15-16 on Node); `sum += r.get(i)` on one `Reservoir`
+  read 0, and `sum += r.get(i) || 0` 11-12 on d8, 15 on Node. `EliasFano.access` on d8 also read 0 in most one-object
+  runs (B4). Cause runs: `.handoff/qfrac/raw/` r1.log, r1b.log (cause), r2.log, r8.log (methods and callers), hn.txt,
+  merge.txt (graphs). `CuckooMap.get` on a research build: 5e9 and up, -0 and Infinity read 11 to 12 on d8 and 15 on
+  Node (3 runs, `.handoff/archive/1.14.0/pcbox/review-r2/r1.log`). Outside `RandomSet`, `AliasTable` and `Reservoir`,
+  d6457164 differs from published 1.13.3 in comments only, and `Reservoir.get` is unchanged, so 1.13.3 allocates too.
+- **Not shown:** `MonoDeque.frontSeq` was not run. Speed was not measured.
+- **Law:** 1, 6 and 11.
+- **Gate:** the slot pattern and its plain `popFront` control (`test/HeapNumberAlloc.test.js`, Node only). The
+  `size !== 0` check has no gate, by ruling.
+- **Reopen only with:** the methods stay as they are (ruling of 2026-12-26). Reopen with a Node release whose default
+  top compiler is Turbolev, or a shape that reads 0 after 64 early empty reads and with inlining off.
 
 ### B4. Most other classes allocate in Maglev code (shapes 1 to 3 FIXED in Unreleased except in HierarchicalTimerWheel, the rest OPEN)
 
@@ -404,9 +418,11 @@ and `decisions/`; they are not copied here.
   diag/D.
 - **Exceptions on default flags** (Node, 5 runs, `sweep.log`; d8 reads 0 in all three): `EliasFano.access` with 31 low
   bits reads 15 to 16. `WindowFold` SUM with positions past 2^31 read 13 and 14 in one run and 0 in four.
-  `WindowFoldUint32` AND `query` read 1 to 2 (see Fixed, shape 3). None of them was traced to a cause.
+  `WindowFoldUint32` AND `query` read 1 to 2 (see Fixed, shape 3). `EliasFano.access` is B3 (found 2026-12-26); the
+  other two were not traced to a cause. The d8 zeros for `EliasFano.access` are with one object; with two in turn and
+  large whole numbers it reads 11-12 (2027-01-01, B3).
   `EliasFano.access` returning values of 2^31 and up reads 15-16 on Node v26.8.2 on default flags, on 1.14.0 and on
-  build G (3 runs each, 2026-12-26, `.handoff/maglev/raw/g4.log`); the shipped code was not run there. d8 reads 0 in
+  build G (3 runs each, 2026-12-26, `.handoff/maglev/raw/g4.log`); 45b97852 reads 15 there (5 runs, 2027-01-01, B3). d8 reads 0 in
   most runs: 14 of 400 allocate on the shipped code (build K), 13 of 400 on 1.14.0 (`.handoff/maglev/raw/final.log`).
   Same cause as B3, documented, no code change planned.
 - **Law:** 1.
@@ -482,7 +498,7 @@ and `decisions/`; they are not copied here.
   | `HierarchicalTimerWheel` "throw" lane, per 2e5 calls | 24-25 (as 1.14.1) | shape 1 in part |
   | d8: `BitSet.nextSet`, sparse; U32 `query` XOR | 4 (was 4-5); 6-7 (unchanged) | not looked into |
   | d8: `select1`, `select0`; EliasFano `access`, `nextGEQ` | 11; 11-12; 16-17; 44 | wide words cross calls (below) |
-  | `EliasFano.access`, 2^31 and up, DEFAULT flags | Node 15-16 (1.14.0, G); d8 14 of 400 runs, was 13 | B3 |
+  | `EliasFano.access`, 2^31 and up, DEFAULT flags | Node 15-16 (1.14.0, G); d8 14 of 400 runs, was 13 (one object; two: 11-12) | B3 |
   | `EliasFano.nextGEQ`, 2^31 and up (G; shipped code not run) | Node 15-16, d8 36-37 (was 19-20, 46-47) | not shown |
 
   U32 is `WindowFoldUint32`; `select1` and `select0` are `RankSelect`; "wide words" are words outside 31 bits; "tick
@@ -665,6 +681,47 @@ and `decisions/`; they are not copied here.
 - **Gate:** `test/WheelStackOverflow.test.js` and `test/WheelOverflowRecovery.test.js`. Both fail on f66748f7.
 - **Reopen only with:** a cut point after which a wheel drops a timer without an error, or a `drainDue` that does not
   return.
+
+### B9. MinStack.push made a heap number on a push that kept the extreme (FIXED in Unreleased)
+
+- **What happened:** `MinStack.push` made one heap number on each push that left the running extreme unchanged, when
+  the stack was not empty, that extreme was a fraction or outside V8's small-integer range, and the pushed value reached
+  `push` tagged (for example read from an ordinary array that also holds an object). The pushed value itself could be a
+  small whole number. A push that set a new extreme cost nothing. Results were correct.
+- **Root cause:** `push` chose the running extreme between the caller's own number and a double loaded from the column,
+  and V8 merged the two into one tagged value: one new heap number, built from the load (graph:
+  `.handoff/qfrac/review-r1/hn-mspush.txt`). Both compilers did it: with TurboFan off (Maglev code) 58302133 also reads
+  14 (`'min'`) and 14-15 (`'max'`), 45b97852 reads 0 (`.handoff/minstack-push/review/rv/rv.out`).
+- **Fix (57c89bb2; measured as 45b97852, the same code with one comment different):** `push` stores the value, reads it back from the `Float64Array` and chooses with that copy, as
+  `WindowFold.push` already did. What stays: a number the caller computes fresh, at a call V8 does not inline, still
+  becomes a heap number at the call. That is the caller's number, not `push`'s.
+- **Evidence:** 2027-01-01, darwin-arm64, shared host, counts only; builds 58302133 (before) and 45b97852 (after)
+  (`.handoff/minstack-push/logs/run-A.out`, `run-B.out`, `.handoff/minstack-push/laneproof/logs/`).
+  - The lanes of `test/HeapNumberAlloc.test.js`, minor GCs per window of 1,024,000 operations, 1 MB semi-space, default
+    tier flags, Node v26.8.2, 100 interleaved runs per build, two windows a run: push of number objects, two stacks in
+    turn, `'min'` 14 -> 0 and `'max'` 14-15 -> 0, in 100 of 100 runs. On both builds the control with one heap number
+    per operation reads 15-16, and so does the plain `popFront` loop. The slot pattern reads 0. 0 major GCs.
+  - Which value decides (2027-01-01, `.handoff/minstack-push/review-docs/rv/kept.out`, build 58302133, `'min'`, per 1e6;
+    Node 3 runs, d8 1 run): fractional or large extreme kept, small whole numbers pushed: 15-16, 11-12; small whole
+    extreme kept, fractions or large numbers pushed: 0, 0. 45b97852: 0 in all.
+  - The source of the pushed small whole number (`src.out` in the same folder, 58302133, fractional extreme kept):
+    default flags, an array that also holds an object 15-16 on Node (3 runs) and 11-12 on d8 (1 run); an array of small
+    whole numbers, a computed number and an object field 0. With `--no-turbofan` on Node all four read 15-16 (1 run
+    each). 45b97852: 0 in all.
+  - Node v22.23.5 and v24.22.3, 3 runs per build: push 14-15 -> 0, slot 0, plain and box 15-16.
+  - Each method alone in its loop (B3, `run-C.out`), per 1e6 operations, fractions and large whole numbers: 58302133
+    Node 14-15, d8 10-11; 45b97852 0 on both. Small whole numbers: 0 on both builds.
+  - Parity of 45b97852 against 58302133: 882,022 operations, both kinds, capacities 1 to 64 and 4096, both columns
+    compared bit for bit: the same. Four wrong builds are caught.
+  - Bytecode: `MinStack.push` 159 -> 165; every other length unchanged.
+- **Not shown:** speed was not measured (`push` now reads the typed array once more). Versions before 1.14.0 were not
+  measured.
+- **Law:** 6 and 11.
+- **Gate:** `test/HeapNumberAlloc.test.js`, Node only: `push` of number objects into `'min'` and `'max'` stacks, at
+  most 2 minor GCs and 0 major per window of 1,024,000 operations, with a box control. It resolves about 0.13 heap
+  numbers per operation: one made only on the replaced or empty-stack pushes stays under the limit. No gate on d8.
+- **Reopen only with:** a red push lane of that file, or a run where a push that
+  keeps the extreme makes a heap number of its own on 57c89bb2.
 
 ## C. Gates that had to be given teeth
 

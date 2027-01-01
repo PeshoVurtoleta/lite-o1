@@ -1,12 +1,12 @@
 {
   "node": "v26.8.2",
-  "o1": "58302133",
+  "o1": "57c89bb2",
   "members": {
     "SparseSet": { "add": 151, "has": 71, "delete": 123, "clear": 7, "forEach": 39 },
     "RingDeque": { "pushFront": 96, "pushBack": 95, "popFront": 59, "popBack": 53, "peekFront": 27, "peekBack": 46, "clear": 12, "forEach": 67 },
     "UnionFind": { "find": 78, "union": 188, "connected": 33, "componentSize": 32, "reset": 54, "forEachRoots": 50 },
     "MonoDeque": { "push": 239, "evictOlderThan": 101, "value": 27, "frontSeq": 27, "clear": 17, "forEach": 78 },
-    "MinStack": { "push": 159, "pop": 37, "peek": 28, "extreme": 28, "clear": 7, "forEach": 58 },
+    "MinStack": { "push": 165, "pop": 37, "peek": 28, "extreme": 28, "clear": 7, "forEach": 58 },
     "RandomSet": { "add": 151, "has": 71, "delete": 123, "sample": 90, "removeRandom": 142, "clear": 7, "forEach": 39 },
     "FreqO1": { "add": 122, "increment": 576, "has": 71, "frequencyOf": 86, "peekMin": 35, "popMin": 363, "clear": 23, "forEach": 53, "_insertOne": 243, "_allocBucket": 122 },
     "BucketQueue": { "insert": 185, "decreaseKey": 415, "has": 71, "priorityOf": 88, "peekMin": 85, "extractMin": 338, "clear": 12, "forEach": 53, "_insertOne": 192 },

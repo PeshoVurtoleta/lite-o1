@@ -11,7 +11,8 @@ A tree-shakeable, zero-GC family of O(1) data structures that WITNESSES its
 constant instead of asserting it. The complexity class is the product: every hot
 op is O(1) worst-case (or O(1)-amortized where stated) and allocates zero bytes
 after construction, and a shipped witness harness demonstrates the flat
-throughput curve against a built-in foil.
+throughput curve against a built-in foil. One exception: reading a number back from
+some members can allocate (see "Reading a number back can allocate").
 
 v1.14.1 ships twenty-one members: SparseSet, RingDeque, UnionFind, MonoDeque, MinStack,
 RandomSet, FreqO1, BucketQueue, TimerWheel, HierarchicalTimerWheel, RingLog, CuckooMap,
@@ -146,9 +147,9 @@ RingLog).
   from a stream of unknown, unbounded length in FIXED memory k -- add(v) stores the first k items, then
   for the i-th item (1-indexed) retains it with probability k/i by overwriting a uniformly chosen slot
   (one xoroshiro64* step, two when the item can be kept, + one compare + one conditional store). So add /
-  get are WORST-CASE O(1); in optimised (TurboFan) code add is 0 B/op, and a get of a fractional value
-  can allocate one number per call (whole numbers outside V8's small-integer range were not
-  measured). It prints NO max-single-op line
+  get are WORST-CASE O(1); in optimised (TurboFan) code add is 0 B/op, and a get of a value that is not
+  a small whole number can allocate one number per call (see "Reading a number back can allocate").
+  It prints NO max-single-op line
   (the MinStack / TimerWheel worst-case cohort). The
   STREAMING uniform sampler completing the trio: RandomSet draws uniformly from a MATERIALIZED live set
   (stores every member), AliasTable is the STATIC WEIGHTED draw, Reservoir samples uniformly from an
@@ -179,6 +180,39 @@ RingLog).
   aggregator. For numeric folds use WindowFold; for arbitrary-index / out-of-order range aggregation use
   @zakkster/lite-logn's Fenwick.
 - `VERSION` -- string, '1.14.1'.
+
+## Reading a number back can allocate
+
+Some reads can make one heap number per call when the number is not a small whole number. A small
+whole number is a whole number in V8's small-integer range: [-2^31, 2^31) on 64-bit Node, [-2^30, 2^30)
+on pointer-compressed V8 (Chrome, Electron); -0 and the infinities are not. Results are correct.
+
+Seen with each method alone in a loop, two instances in turn, measured on 2027-01-01 with Node v26.8.2
+and V8 15.7.37: with fractions and large whole numbers, RingDeque popFront / popBack / peekFront /
+peekBack, MonoDeque value, MinStack pop / peek / extreme, RingLog push (the returned value) / get /
+oldest / newest, CuckooMap get, SparseTable query / at, Reservoir get; with large whole numbers,
+EliasFano access. MonoDeque frontSeq has the same shape and was not run.
+
+Cause: the method's result is either undefined or a number; when V8 inlines the
+method it keeps the merged value as an object. A call that is not inlined allocates too. No change to the
+methods that keeps the same API, of those tried, fixes it for good (LEDGER.md, repository only, entry B3).
+
+What helps:
+1. Slot pattern: keep small slot numbers in the structure and the values in your own Float64Array; you
+   hand out and reuse the slots. Reads 0 on Node and pointer-compressed V8, also with inlining off and in Maglev code
+   (run with RingDeque and CuckooMap of 1.14.0, 2026-12-26, Node v26.8.2 and V8 15.7.37, 5 runs per cell).
+   Exception: your own helper that returns the fractional value and is not inlined. Does not fit
+   MonoDeque, MinStack extreme, SparseTable query (they order by value), Reservoir (it does not say
+   which item it drops) or EliasFano (it stores the sorted numbers themselves).
+2. Advice only, no gate: `if (q.size !== 0) x = q.popFront()` reads 0 only while V8 inlines the read
+   (object in one local, one check per read, no call in between, result not merged with undefined / null).
+   It allocates in Maglev code on Node or with inlining off. Write the test as !== 0; size > 0 allocates.
+   Only for reads that need a non-empty structure (pop*, peek*, extreme, value, oldest, newest), not for
+   get, at, query, access or the value RingLog push returns.
+SparseTable query has no reliable pattern.
+
+Gated on Node by test/HeapNumberAlloc.test.js (at most 2 minor GCs per window): the slot pattern, and
+MinStack push of values that already are number objects.
 
 ## SparseSet
 
@@ -226,7 +260,8 @@ and never zero a store.
   The physical slot for logical offset i from the front is store[(head + i) & MASK],
   MASK = capacity - 1; wrap is a single & (power-of-two modulo), no branch.
 
-Hot surface (all O(1) worst-case, zero allocation):
+Hot surface (all O(1) worst-case, zero allocation; pop* / peek* have an exception, see
+"Reading a number back can allocate"):
 
 - pushFront(v) -> this   Push v onto the front. Throws [lite-o1] when FULL (a
                          byte-identical no-op) or on a non-clean value.
@@ -308,7 +343,8 @@ foil (a degenerate chain) collapses.
   strictly increasing front -> back (FIFO insertion order).
 
 Hot surface (push / evictOlderThan are O(1)-AMORTIZED; the reads are O(1)
-worst-case; all zero allocation):
+worst-case; all zero allocation; value() has an exception, see "Reading a number back
+can allocate"):
 
 - push(v) -> seq          Assign the next monotonic seq, pop all DOMINATED back
                           entries (min: back.value >= v; max: back.value <= v),
@@ -370,7 +406,15 @@ integer precision -- call clear() to reuse).
   running extreme of everything at/below each index). On push:
   ext[n] = (n===0) ? v : (min: v<ext[n-1]?v:ext[n-1]) (max: v>ext[n-1]?v:ext[n-1]).
 
-Hot surface (all WORST-CASE O(1), zero allocation):
+Hot surface (all WORST-CASE O(1), zero allocation; pop / peek / extreme have an exception,
+see "Reading a number back can allocate"):
+
+KNOWN ISSUE in 1.14.0 and 1.14.1, fixed in Unreleased: push made one heap number when the stack was
+not empty, the running extreme did not change, that extreme was not a small whole number, and the pushed
+value was an object to V8 (e.g. any number, small or not, read from an ordinary array that also holds an
+object). In warm-up (Maglev) code on Node the source of the value did not matter. Results were correct.
+Earlier versions were not measured. A freshly computed number can still be boxed at a push call V8 does not inline. Speed was
+not measured.
 
 - push(v) -> this         Push v onto the top, carrying the running extreme in ONE
                           compare. Fail closed: a non-clean value throws [lite-o1]
@@ -943,7 +987,8 @@ until clear(). See STACK OVERFLOW under TimerWheel, also for older versions.
   (power-of-two modulo), no branch. Object payloads are the caller's problem: push an
   integer handle and keep the payload in a parallel SoA column keyed by it.
 
-Hot surface (all WORST-CASE O(1), zero allocation):
+Hot surface (all WORST-CASE O(1), zero allocation; get / oldest / newest and the value push
+returns have an exception, see "Reading a number back can allocate"):
 
 - push(v) -> number|undefined  Append v as the NEWEST entry. Returns the EVICTED oldest
                         value when the log was FULL (v overwrote it), or undefined while
@@ -1015,7 +1060,7 @@ when you want to keep only the last N and never block.
 - What can still allocate with the fix, on both engines. A large number is one outside
   [-2^31, 2^31) on 64-bit Node, or outside [-2^30, 2^30) on pointer-compressed V8.
   - get of a large number, a fraction, -0 or an infinity: one number per call in the loops
-    measured (cause unknown, LEDGER.md B3);
+    measured (see "Reading a number back can allocate");
   - a large key, or a large or fractional value, that the calling loop computes or reads from a
     Float64Array;
   - forEach with a callback V8 does not inline;
@@ -1095,7 +1140,8 @@ as table[level*n + i] = the extreme over the span [i, i+2^level). Level 0 is the
 folds two level-(j-1) spans of 2^(j-1). EXACT SPACE co-headline: n*(floor(log2 n)+1) table cells
 + n source cells = n*(floor(log2 n)+2) Float64 slots.
 
-Hot surface (query / at are WORST-CASE O(1), zero allocation):
+Hot surface (query / at are WORST-CASE O(1), zero allocation; exception: see "Reading a number
+back can allocate"):
 
 - query(l, r) -> number|undefined  The extreme (min or max, per the frozen kind) over the
                         INCLUSIVE range [l, r]. WORST-CASE O(1): one floor-log2 (via clz32) + two
@@ -1427,6 +1473,7 @@ Query surface:
 
 - access(i) -> number|undefined  The i-th value (ascending). O(1) typical, worst-case O(log n) (one
                                  bounded select1): (select1(i) - i)*2^L + low(i). A bad i is undefined, NEVER throws.
+                                  A large result can allocate (see "Reading a number back can allocate").
 - nextGEQ(x) -> number           The smallest stored value >= x (successor-or-equal). DATA-DEPENDENT:
                                  O(1) TYPICAL on well-distributed keys, O(log n) WORST-CASE on clustered
                                  keys (two bounded select0 bucket seeks + a bounded in-bucket binary search
@@ -1467,8 +1514,8 @@ for a monotone integer SEQUENCE built on it. Sub-logarithmic predecessor/success
   same stream are bit-identical.
 
 Hot surface (add / get WORST-CASE O(1); in optimised (TurboFan) code add allocates nothing, a get of a
-fractional value can allocate one number per call; whole numbers outside V8's small-integer range were not
-measured):
+value that is not a small whole number can allocate one number per call; see "Reading a number back can
+allocate"):
 
 - add(v) -> this            Offer one stream item. Fail closed: a non-clean value throws [lite-o1]
                             (typeof guard FIRST; a byte-identical no-op), and the 2^53 seen-count ceiling
@@ -1711,7 +1758,7 @@ one. For arbitrary-index / out-of-order range aggregation use @zakkster/lite-log
 
 ## Scripts
 
-- npm test           -- 1412 node:test cases (contract + boundary + differential fuzz). Includes a Maglev gate
+- npm test           -- 1423 node:test cases (contract + boundary + differential fuzz). Includes a Maglev gate
                         (test/WarmupMaglev.test.js): on Node 24 and 26, under --no-turbofan, the list-cursor loops of
                         BucketQueue, TimerWheel and CoarseTimerWheel, the bit-word loops of BitSet, RankSelect,
                         EliasFano and CoarseTimerWheel, the push loops of both window folds and the XOR query loop of

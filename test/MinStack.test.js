@@ -177,6 +177,42 @@ test('-0 is a clean value and is stored (reads back as -0, which === 0)', () => 
     assert.ok(Object.is(s.peek(), -0)); // stored faithfully as -0
 });
 
+// --- signed-zero ties: the older zero stays the extreme ---------------------
+
+// Regression pins: +0 and -0 compare equal, so only a strict compare keeps the older one.
+for (const kind of ['min', 'max']) {
+    test('signed-zero tie (' + kind + '): the older zero stays the extreme, in both push orders', () => {
+        for (const [older, newer] of [[0, -0], [-0, 0]]) {
+            const s = new MinStack(4, kind);
+            s.push(older);
+            s.push(newer);
+            assert.ok(Object.is(s.peek(), newer), 'peek is the newer zero');
+            assert.ok(Object.is(s.extreme(), older),
+                'extreme must stay ' + (Object.is(older, -0) ? '-0' : '+0'));
+            s.pop();
+            assert.ok(Object.is(s.extreme(), older), 'extreme after pop');
+        }
+    });
+}
+
+// --- a rejected value writes nothing ----------------------------------------
+
+// Regression pin: the guard runs before the first store.
+test('a rejected value on a NON-empty stack leaves both columns and _n bit-identical', () => {
+    const bytes = (a) => Uint8Array.from(new Uint8Array(a.buffer));
+    for (const kind of ['min', 'max']) {
+        const s = new MinStack(4, kind);
+        s.push(5); s.push(3); s.push(8); s.pop(); // slot 2, above the top, still holds old bytes
+        const val = bytes(s._val), ext = bytes(s._ext), n = s._n;
+        for (const bad of [NaN, null, undefined, '7', {}, true]) {
+            assert.throws(() => s.push(bad), litO1, 'push(' + String(bad) + ')');
+            assert.deepEqual(bytes(s._val), val, 'value column changed on ' + String(bad));
+            assert.deepEqual(bytes(s._ext), ext, 'ext column changed on ' + String(bad));
+            assert.equal(s._n, n);
+        }
+    }
+});
+
 // --- full -> throw, byte-identical no-op -----------------------------------
 
 test('push on a FULL stack throws /^\\[lite-o1]/ as a byte-identical no-op', () => {

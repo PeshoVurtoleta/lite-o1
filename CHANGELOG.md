@@ -6,13 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Patch: fewer heap numbers in warm-up, and a stack overflow inside a wheel drain no longer loses timers without an
-error (see Fixed). Node 24 and 26 run a hot loop in a middle compiler (Maglev) before V8's top compiler takes it over,
-and there some loops of eight classes made heap numbers, seen as extra minor GCs while the loop warms up. Three code
-shapes behind that are gone. Some loops of these classes still allocate there: see Known issues. The drains of the
-three timing wheels are also faster again: 1.13.3 had made them slower (see Changed; timed before the stack overflow
-fix was added; that fix makes `TimerWheel` about 4.5 % slower, and the two together were not timed). No method, type or
-export changes. Results change only after a stack overflow that cuts a wheel. The roster stays at twenty-one.
+Patch: fewer heap numbers in warm-up, a `MinStack.push` that keeps the extreme no longer makes one, and a stack
+overflow inside a wheel drain no longer loses timers without an error (see Fixed). Node 24 and 26 run a hot loop in a
+middle compiler (Maglev) before V8's top compiler takes it over, and there some loops of eight classes made heap
+numbers, seen as extra minor GCs while the loop warms up. Three code shapes behind that are gone. Some loops of these
+classes still allocate there: see Known issues. The drains of the three timing wheels are also faster again: 1.13.3
+had made them slower (see Changed; timed before the stack overflow fix was added; that fix makes `TimerWheel` about
+4.5 % slower, and the two together were not timed). No method, type or export changes. Results change only after a
+stack overflow that cuts a wheel. The roster stays at twenty-one.
 
 ### Fixed
 
@@ -34,6 +35,16 @@ affected: `TimerWheel` 0.9.0 to 1.14.1, `HierarchicalTimerWheel` 0.10.0 to 1.14.
   with timers pending has a defect of its own there (fixed in 1.14.1).
 - `CoarseTimerWheel.clear()` now empties its bitmap first: a stack overflow at that call could leave old bits on an
   empty wheel (found by reading; shown with an injected error only).
+
+**`MinStack.push` no longer makes a heap number when the new value leaves the minimum or maximum unchanged.** Who saw
+it: users who push numbers read from an ordinary array that also holds an object, onto a stack whose minimum or maximum
+is a fraction or outside V8's small-integer range and does not change. Each such push made one heap number, seen as
+extra minor GCs. Results were correct. Measured on 1.14.0; 1.14.1 has the same
+`MinStack` code. Earlier versions were not measured.
+
+- `push` now chooses the extreme with the copy it reads back from its `Float64Array`.
+- A number the caller computes fresh, at a call V8 does not inline, still becomes a heap number at the call.
+- Speed was not measured.
 
 In Node 24 and 26, before V8's top compiler takes the loop over:
 
@@ -93,6 +104,12 @@ run of 40 rounds, 2026-12-31, Node 26.8.2, darwin-arm64, load 1.0 to 3.0:
   as a gain.
 - The final code was not timed against 1.14.1.
 
+### Documentation
+
+- "Reading a number back can allocate" (README, `llms.txt`): which reads can make one heap number per call, why, and
+  the slot pattern that avoids it. The allocation tables, class sections and type comments that called these reads
+  zero-allocation now say when that holds.
+
 ### Tests
 
 - New `test/WheelLoopBudget.test.js` (12 tests): the bytecode that V8 has to inline into one loop over each wheel stays
@@ -102,7 +119,12 @@ run of 40 rounds, 2026-12-31, Node 26.8.2, darwin-arm64, load 1.0 to 3.0:
   wheels, with thrown points and with a real overflow. A cut that can leave the lists incomplete must be refused.
 - New `test/WheelOverflowRecovery.test.js` (44 tests): the way back with `clear()`, the cascade, `peekNext()`, and no
   refusal without an overflow. Both overflow files fail on the code before the fix.
-- The three files add 78 tests; with all test changes of this release the suite goes from 1290 (1.14.1) to 1412.
+- The three files add 78 tests; with all test changes of this release the suite goes from 1290 (1.14.1) to 1423.
+- New `test/HeapNumberAlloc.test.js` (8 tests): in child processes, `push()` of number objects into two `MinStack`s and
+  the slot pattern, at most 2 minor GCs per window of 1,024,000 operations, with two controls that must allocate. The
+  push lanes fail on the code before the fix. Node only.
+- `test/MinStack.test.js` gains 3 tests: a signed-zero tie keeps the older zero (both kinds), and a rejected value on a
+  stack that is not empty changes nothing.
 - New `test/WarmupMaglev.test.js` (32 tests): 20 library loops and 7 library-free controls in child processes under
   `--no-turbofan`, in two lane orders and with Maglev inlining on and off; at most 2 minor GCs per 1e6 calls in each of
   two windows. All 20 loops fail on 1.14.1. It fails by design on Node 22, where it finds no Maglev code.
@@ -126,6 +148,8 @@ run of 40 rounds, 2026-12-31, Node 26.8.2, darwin-arm64, load 1.0 to 3.0:
   `_drainBucket` 290 -> 327, `advance` 138 -> 154, `clear` 29 -> 34, `peekNext` 10 -> 26. The new `_tornState` and
   `_peekTorn` are listed under `dropped`. Loop sums (limit 920): `TimerWheel` 801 -> 854, `HierarchicalTimerWheel`
   623 -> 660, `CoarseTimerWheel` 852 -> 889. The "o1" stamp moves f66748f7 -> 58302133.
+- Bytecode budget for the `MinStack.push` fix: `MinStack.push` 159 -> 165; no other limit changes. The "o1" stamp moves
+  58302133 -> 57c89bb2.
 
 ### Known issues
 
@@ -145,7 +169,8 @@ from before the drain change under Changed):
 - d8 only: `BitSet.nextSet` on a sparse set 4; `WindowFoldUint32` XOR `query()` 6-7; `RankSelect.select1` 11,
   `select0` 11-12; `EliasFano.access` 16-17, `nextGEQ` 44.
 - With default flags too: `EliasFano.access` returning values of 2^31 and up read 15-16 on Node 26 on 1.14.0; on d8 it
-  reads 0 in most runs. This change does not address it (`LEDGER.md` B3, repository only).
+  reads 0 in most runs with one object in the loop, and 11-12 with two in turn (2027-01-01). This change does not
+  address it (`LEDGER.md` B3, repository only).
 
 ## [1.14.1] - 2026-12-26
 

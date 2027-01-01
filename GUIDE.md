@@ -184,7 +184,8 @@ Fixed-capacity double-ended queue of NUMBERS over one circular `Float64Array`
 - The values are numbers (or integer handles / indices into a parallel store).
 - You know a capacity bound up front (ring buffers, bounded work queues,
   fixed-length rolling windows over a numeric signal).
-- You need zero per-op allocation on a per-frame / per-tick hot path.
+- You need zero per-op allocation on a per-frame / per-tick hot path. (Reading back a number that is not a small whole number can allocate: see
+  [the README](./README.md#reading-a-number-back-can-allocate).)
 
 **Avoid it when:**
 
@@ -258,7 +259,8 @@ member. The window is caller-driven: `push(v)` appends (and returns a seq),
   any of them.
 - The values are numbers (or integer handles into a parallel store), and you know
   a capacity bound (the max simultaneously-live entries) up front.
-- You need zero per-op allocation on a per-frame / per-tick hot path.
+- You need zero per-op allocation on a per-frame / per-tick hot path. (Reading back a number that is not a small whole number can allocate: see
+  [the README](./README.md#reading-a-number-back-can-allocate).)
 
 **Avoid it when:**
 
@@ -298,7 +300,8 @@ Capacity is EXACT (a stack has a linear top pointer -- no wrap, no rounding).
   amortized.
 - The values are numbers (or integer handles into a parallel store), and you know
   a capacity bound up front.
-- You need zero per-op allocation on a per-frame / per-tick hot path.
+- You need zero per-op allocation on a per-frame / per-tick hot path. (Reading back a number that is not a small whole number can allocate: see
+  [the README](./README.md#reading-a-number-back-can-allocate).)
 
 **Avoid it when:**
 
@@ -572,7 +575,8 @@ never a run), so it wears NO max-single-op line.
 - You want the eviction for free: `push` RETURNS the evicted oldest value, so a
   rolling aggregate is subtract-evicted + add-new with no rescan (the signature trick).
 - You need a HARD per-op budget with zero per-op allocation: push is worst-case O(1),
-  never an amortized spike.
+  never an amortized spike. (Reading back a number that is not a small whole number can allocate: see
+  [the README](./README.md#reading-a-number-back-can-allocate).)
 - The values are numbers (or integer handles into a parallel store).
 
 **Avoid it when:**
@@ -624,7 +628,8 @@ sparse / large integer key domain.
   8 slot reads), never an amortized probe chain -- the guarantee a general hash map's average
   case cannot make.
 - You want zero per-op allocation and zero GC on the lookup path (the values live in a
-  `Float64` column; no boxed keys, no per-op objects).
+  `Float64` column; no boxed keys, no per-op objects). (Reading back a number that is not a small whole number can allocate: see
+  [the README](./README.md#reading-a-number-back-can-allocate).)
 - The values are numbers (or integer handles into a parallel payload store).
 
 **Avoid it when:**
@@ -677,7 +682,8 @@ The suite's FIRST static build-once / immutable member.
   cheaper than carrying update machinery) -- SparseTable is immutable, so there is no
   per-update cost to amortize.
 - You need zero per-query allocation, and you want the table self-contained: the source is
-  COPIED at build, so a later mutation of your array cannot silently invalidate a query.
+  COPIED at build, so a later mutation of your array cannot silently invalidate a query. (Reading back a number that is not a small whole number can allocate: see
+  [the README](./README.md#reading-a-number-back-can-allocate).)
 
 **Avoid it when:**
 

@@ -458,7 +458,7 @@ Run record: 2026-12-08T00:17Z; Apple M4 Pro with the cache sizes above, 12 cores
 <details>
 <summary>Fixed-capacity numeric double-ended queue over one circular Float64Array -- O(1) push / pop at both ends.</summary>
 
-The second member: a **fixed-capacity double-ended queue of numbers** over one circular `Float64Array`. Push and pop at BOTH ends are O(1) worst-case and allocate zero bytes -- the zero-GC answer to the `Array.prototype.shift` / `unshift` O(n) trap, where every element re-indexes on each end operation.
+The second member: a **fixed-capacity double-ended queue of numbers** over one circular `Float64Array`. Push and pop at BOTH ends are O(1) worst-case and allocate zero bytes -- the zero-GC answer to the `Array.prototype.shift` / `unshift` O(n) trap, where every element re-indexes on each end operation. One exception: see [Reading a number back can allocate](#reading-a-number-back-can-allocate).
 
 ```js
 import { RingDeque } from '@zakkster/lite-o1';
@@ -488,7 +488,7 @@ q.clear();              // O(1): resets head + count, touches NO store
 q.popFront();           // -> undefined  (empty never throws)
 ```
 
-Every op is O(1) worst-case and zero-allocation after construction. `pop*` / `peek*` on an empty ring return `undefined` (never throw); the sentinel is unambiguous because every stored value is a real number. A push on a full ring throws a `[lite-o1]` error as a byte-identical no-op -- fail closed, no silent drop or overwrite. The `witness` harness witnesses RingDeque's FIFO churn holding its ops/ms while `Array.prototype.shift` collapses as `n` grows.
+Every op is O(1) worst-case and zero-allocation after construction. `pop*` / `peek*` on an empty ring return `undefined` (never throw); the sentinel is unambiguous because every stored value is a real number. The exception to zero allocation is a `pop*` / `peek*` of a number that is not a small whole number: see [Reading a number back can allocate](#reading-a-number-back-can-allocate). A push on a full ring throws a `[lite-o1]` error as a byte-identical no-op -- fail closed, no silent drop or overwrite. The `witness` harness witnesses RingDeque's FIFO churn holding its ops/ms while `Array.prototype.shift` collapses as `n` grows.
 
 ### How RingDeque works
 
@@ -667,7 +667,7 @@ lo.clear();              // O(1): resets head + count + the seq counter (seq res
 lo.value();              // -> undefined  (empty never throws)
 ```
 
-Every `push` / `evictOlderThan` is O(1)-amortized and zero-allocation after construction; `value()` / `frontSeq()` are O(1) front reads that return `undefined` on empty (never throw). A push on a full ring throws a `[lite-o1]` error as a byte-identical no-op -- fail closed, no silent drop. For BOTH the min and the max of the same stream, run two MonoDeques (`kind` is frozen per instance). The `witness` harness witnesses MonoDeque's amortized push holding its ops/ms while a full-window rescan collapses as the window grows:
+Every `push` / `evictOlderThan` is O(1)-amortized and zero-allocation after construction; `value()` / `frontSeq()` are O(1) front reads that return `undefined` on empty (never throw). `value()` of a number that is not a small whole number is an exception to zero allocation: see [Reading a number back can allocate](#reading-a-number-back-can-allocate). A push on a full ring throws a `[lite-o1]` error as a byte-identical no-op -- fail closed, no silent drop. For BOTH the min and the max of the same stream, run two MonoDeques (`kind` is frozen per instance). The `witness` harness witnesses MonoDeque's amortized push holding its ops/ms while a full-window rescan collapses as the window grows:
 
 ```
   W         MonoDeque ops/ms   naive ops/ms   ratio
@@ -770,7 +770,14 @@ s.clear();                  // O(1): resets the top pointer (touches no store)
 s.extreme();                // -> undefined  (empty never throws)
 ```
 
-Every `push` / `pop` / `peek` / `extreme` is WORST-CASE O(1) and zero-allocation after construction; `pop()` / `peek()` / `extreme()` return `undefined` on empty (never throw). A push on a full stack throws a `[lite-o1]` error as a byte-identical no-op -- fail closed, no silent drop. For BOTH the min and the max of the same stack, run two MinStacks (`kind` is frozen per instance). The `witness` harness witnesses MinStack's `extreme()` holding its ops/ms while a full-stack rescan collapses as the stack grows:
+**Known issue in 1.14.0 and 1.14.1, fixed in Unreleased.** `push` made one heap number when all of this was true: the
+stack was not empty, the running minimum (or maximum) did not change, that minimum (or maximum) was not a small whole
+number, and the pushed value was an object to V8 (for example any number, small or not, read from an ordinary array
+that also holds an object). In warm-up (Maglev) code on Node the source of the value did not matter. Results were
+correct. Earlier versions were not measured. A number you compute fresh can still become a heap
+number at a `push` call that V8 does not inline. Speed was not measured.
+
+Every `push` / `pop` / `peek` / `extreme` is WORST-CASE O(1) and zero-allocation after construction; `pop()` / `peek()` / `extreme()` return `undefined` on empty (never throw). `pop()` / `peek()` / `extreme()` of a number that is not a small whole number are an exception to zero allocation: see [Reading a number back can allocate](#reading-a-number-back-can-allocate). A push on a full stack throws a `[lite-o1]` error as a byte-identical no-op -- fail closed, no silent drop. For BOTH the min and the max of the same stack, run two MinStacks (`kind` is frozen per instance). The `witness` harness witnesses MinStack's `extreme()` holding its ops/ms while a full-stack rescan collapses as the stack grows:
 
 ```
   depth     MinStack ops/ms    naive ops/ms   ratio
@@ -1417,7 +1424,7 @@ get capacity: number   // max entries (power-of-two, rounded up)
 get isFull: boolean    // size === capacity
 ```
 
-Every op is WORST-CASE O(1) and zero-allocation after construction. The value contract is IDENTICAL to RingDeque's: a pushed value must be `typeof 'number'` and not `NaN` (rejected: `null`, `undefined`, string, Symbol, BigInt, object incl. one with a numeric `valueOf`; accepted: any finite number and `+/-Infinity`), with the typeof guard FIRST so a Symbol / BigInt never reaches arithmetic.
+Every op is WORST-CASE O(1) and zero-allocation after construction. The value contract is IDENTICAL to RingDeque's: a pushed value must be `typeof 'number'` and not `NaN` (rejected: `null`, `undefined`, string, Symbol, BigInt, object incl. one with a numeric `valueOf`; accepted: any finite number and `+/-Infinity`), with the typeof guard FIRST so a Symbol / BigInt never reaches arithmetic. Reading a number that is not a small whole number (also the one a full `push` returns) is an exception to zero allocation: see [Reading a number back can allocate](#reading-a-number-back-can-allocate).
 
 **RingDeque vs RingLog** -- the teaching pair. Both are one-`Float64Array` power-of-two rings with the identical numeric value contract; they differ ONLY in the full-push policy. **RingDeque FAILS CLOSED**: a push on a full ring throws (no data lost), and you drain it with `popFront` / `popBack` -- a real, consumable queue. **RingLog is LOSSY**: a push on a full log overwrites the oldest and returns it, and there is no drain -- a rolling window you read. Pick RingDeque when every entry matters and you consume them; pick RingLog when only the last N matter and you must never block.
 
@@ -1461,7 +1468,7 @@ m.set(2, Infinity);             // OK: +/-Infinity are clean values
 for (const [k, v] of m) console.log(k, v);  // dense slot order (iterator allocates)
 ```
 
-**Why not just SparseSet or a native `Map`?** SparseSet is an O(universe)-space DENSE integer SET over a bounded `[0, universe)` -- membership only, and it wastes 4 bytes per possible key whether used or not. CuckooMap is an O(capacity)-space exact MAP over SPARSE / large integer keys, and it stores a value per key. A native `Map` accepts any key but is a hash table with an average-case-only lookup, per-entry object churn, and GC pauses -- CuckooMap trades arbitrary keys for a HARD `<= 8`-read lookup with zero per-op allocation and zero GC. For APPROXIMATE membership (false positives OK, no values), reach for `@zakkster/lite-filter` instead.
+**Why not just SparseSet or a native `Map`?** SparseSet is an O(universe)-space DENSE integer SET over a bounded `[0, universe)` -- membership only, and it wastes 4 bytes per possible key whether used or not. CuckooMap is an O(capacity)-space exact MAP over SPARSE / large integer keys, and it stores a value per key. A native `Map` accepts any key but is a hash table with an average-case-only lookup, per-entry object churn, and GC pauses -- CuckooMap trades arbitrary keys for a HARD `<= 8`-read lookup with zero per-op allocation and zero GC. (`get` has an exception: see [Reading a number back can allocate](#reading-a-number-back-can-allocate).) For APPROXIMATE membership (false positives OK, no values), reach for `@zakkster/lite-filter` instead.
 
 `set` **typeof-guards BOTH the key and the value FIRST**, so a Symbol / BigInt / object never reaches arithmetic or coercion (a numeric `valueOf` is never called); a rejected mutation is a byte-identical no-op. Fixed capacity, fail closed: a NEW key past the 0.90 load ceiling -- or one the eviction chain + re-seed cannot place -- throws `[lite-o1]` (the load-ceiling reject is byte-identical). `get` / `has` / `delete` never throw (a bad / absent key reads as `undefined` / `false`). `0` is a legal key and any finite number a legal value: emptiness is signalled ONLY by a per-slot stamp (the `Uint16Array` stamp column) compared with the map's live epoch, never by a 0 sentinel ("null is not zero").
 
@@ -1483,7 +1490,7 @@ get seed: number       // current uint32 hash seed (changes on a re-seed)
 get load: number       // size / capacity
 ```
 
-Every lookup op is WORST-CASE O(1) and `set` is amortized O(1). In TurboFan code (V8's top compiler), on Node and on pointer-compressed V8, they allocate nothing after construction, except on the rare in-place re-seed (its snapshot arrays), with two limits: `get` of a value outside the small-integer range (a fraction, a large number, `-0`, an infinity) can allocate one number per call, and a large key, or a large or fractional value, that your loop computes or reads from a `Float64Array` can allocate. Published 1.13.3 has more cases: see below. The key contract: `typeof 'number'` AND `Number.isSafeInteger` (`|k| <= 2^53`); the value contract is IDENTICAL to RingDeque's (`typeof 'number'` and not `NaN`; `+/-Infinity` accepted), with the typeof guard FIRST so a Symbol / BigInt never reaches arithmetic. `-0` aliases key `0`.
+Every lookup op is WORST-CASE O(1) and `set` is amortized O(1). In TurboFan code (V8's top compiler), on Node and on pointer-compressed V8, they allocate nothing after construction, except on the rare in-place re-seed (its snapshot arrays), with two limits: `get` of a value outside the small-integer range (a fraction, a large number, `-0`, an infinity) can allocate one number per call (see [Reading a number back can allocate](#reading-a-number-back-can-allocate)), and a large key, or a large or fractional value, that your loop computes or reads from a `Float64Array` can allocate. Published 1.13.3 has more cases: see below. The key contract: `typeof 'number'` AND `Number.isSafeInteger` (`|k| <= 2^53`); the value contract is IDENTICAL to RingDeque's (`typeof 'number'` and not `NaN`; `+/-Infinity` accepted), with the typeof guard FIRST so a Symbol / BigInt never reaches arithmetic. `-0` aliases key `0`.
 
 **SparseSet vs CuckooMap** -- the space contrast. Both key on integers, but **SparseSet** is an O(universe)-space DENSE integer SET (membership only over `[0, universe)`) and **CuckooMap** is an O(capacity)-space exact MAP (key -> number) over SPARSE / large integer keys (`|k| <= 2^53`). Pick SparseSet when the keys are dense + bounded and you need only membership; pick CuckooMap when the keys are sparse / large and you need a value per key.
 
@@ -1491,7 +1498,7 @@ Every lookup op is WORST-CASE O(1) and `set` is amortized O(1). In TurboFan code
 
 **What can still allocate with the fix.** A large number here is one outside the small-integer range: outside [-2^31, 2^31) on 64-bit Node, outside [-2^30, 2^30) on pointer-compressed V8. These apply to both:
 
-- `get` of a value outside that range, or of a fraction, `-0` or an infinity: one number per call in the loops measured. The cause is not known (LEDGER B3).
+- `get` of a value outside that range, or of a fraction, `-0` or an infinity: one number per call in the loops measured. See [Reading a number back can allocate](#reading-a-number-back-can-allocate).
 - A large key, or a large or fractional value, that the calling loop computes or reads from a `Float64Array`. Small integers are not affected. An ordinary array of large or fractional numbers can act like a `Float64Array`, because V8 may store it as raw doubles; an array that also holds an object does not.
 - `forEach` with a callback V8 does not inline: a key or value outside the range that is passed to it.
 - Warm-up code (V8's Maglev compiler): large negative keys, and evictions that move large keys or fractional values.
@@ -1499,7 +1506,7 @@ Every lookup op is WORST-CASE O(1) and `set` is amortized O(1). In TurboFan code
 
 This was not run inside Chrome or Electron, and speed was not compared.
 
-**Reach for CuckooMap when** you need an exact integer-key -> number map with a hard `<= 8`-read lookup and zero GC -- entity / handle ids, truncated hashes, sparse node ids over a domain too large or too sparse for a dense SparseSet array. **Avoid it when** keys are dense + bounded (SparseSet / RandomSet / FreqO1), keys are strings / objects (map them to integer handles, or use a native `Map`), you can tolerate false positives for a memory win (`@zakkster/lite-filter`), or you cannot tolerate the occasional re-seed spike on a hard-real-time WRITE path (the lookup path has no spike). See [`GUIDE.md`](./GUIDE.md) for the full reach-for / avoid / measure-it.
+**Reach for CuckooMap when** you need an exact integer-key -> number map with a hard `<= 8`-read lookup and zero GC (with the limits above) -- entity / handle ids, truncated hashes, sparse node ids over a domain too large or too sparse for a dense SparseSet array. **Avoid it when** keys are dense + bounded (SparseSet / RandomSet / FreqO1), keys are strings / objects (map them to integer handles, or use a native `Map`), you can tolerate false positives for a memory win (`@zakkster/lite-filter`), or you cannot tolerate the occasional re-seed spike on a hard-real-time WRITE path (the lookup path has no spike). See [`GUIDE.md`](./GUIDE.md) for the full reach-for / avoid / measure-it.
 
 </details>
 
@@ -1530,7 +1537,7 @@ lo.query(0, 9); // 0 -- UNCHANGED: the source was COPIED at build (immutable)
 
 `SparseTable` is the family's FIRST **static build-once / immutable** member. You build the table ONCE from a numeric array, then answer "the min (or max) over any inclusive range `[l, r]`" in **worst-case O(1)** -- a floor-log2 (via `clz32`) picks a level, and two overlapping `2^k`-wide precomputed windows cover `[l, r]` exactly (the idempotent-overlap trick: min / max are idempotent, so double-counting the overlap is harmless). `kind` (`'min'` | `'max'`) is frozen at construction; run two instances for both.
 
-**The honesty contract.** The QUERY is true worst-case O(1) and zero-alloc -- that is the hot op the witness gates. The O(n log n) BUILD and the O(n log n) table SPACE (`n*(floor(log2 n)+1)` table cells + `n` source cells, all Float64) are a **DISCLOSED co-headline** -- the same shape as BucketQueue's O(ceiling) space or TimerWheel's O(slots) -- paid ONCE at construction and EXCLUDED from the per-op claim. Because the query is worst-case O(1) (not amortized), there is NO max-single-op line.
+**The honesty contract.** The QUERY is true worst-case O(1) and zero-alloc, except for the number it hands back (see [Reading a number back can allocate](#reading-a-number-back-can-allocate)) -- that is the hot op the witness gates. The O(n log n) BUILD and the O(n log n) table SPACE (`n*(floor(log2 n)+1)` table cells + `n` source cells, all Float64) are a **DISCLOSED co-headline** -- the same shape as BucketQueue's O(ceiling) space or TimerWheel's O(slots) -- paid ONCE at construction and EXCLUDED from the per-op claim. Because the query is worst-case O(1) (not amortized), there is NO max-single-op line.
 
 **Immutable by copy.** The source is COPIED element-by-element into an internal `Float64Array` at build, so a later mutation of the caller's array can never silently invalidate a query. There are deliberately NO mutators (`set` / `update` / `push`) and NO `clear()` -- to change the data, rebuild a new instance.
 
@@ -1555,7 +1562,7 @@ get length: number     // number of source elements
 get kind: 'min' | 'max' // the frozen extreme
 ```
 
-`query` and `at` are WORST-CASE O(1) and zero-allocation. The value contract is IDENTICAL to RingDeque / MonoDeque / MinStack / RingLog (`typeof 'number'` and not `NaN`; `+/-Infinity` accepted) applied to every source element, with the typeof guard FIRST so a Symbol / BigInt element never reaches coercion (it throws `[lite-o1]` at construction, a byte-identical no-op -- nothing half-built escapes). Queries never throw: a bad `l` / `r` / `i` returns `undefined`.
+`query` and `at` are WORST-CASE O(1) and zero-allocation (exception for a number that is not a small whole number: [Reading a number back can allocate](#reading-a-number-back-can-allocate)). The value contract is IDENTICAL to RingDeque / MonoDeque / MinStack / RingLog (`typeof 'number'` and not `NaN`; `+/-Infinity` accepted) applied to every source element, with the typeof guard FIRST so a Symbol / BigInt element never reaches coercion (it throws `[lite-o1]` at construction, a byte-identical no-op -- nothing half-built escapes). Queries never throw: a bad `l` / `r` / `i` returns `undefined`.
 
 </details>
 
@@ -1766,7 +1773,7 @@ Every stage passes flat `Uint32Array`-backed sets: no boxing, no per-op allocati
 ## Zero-GC design notes
 
 <details>
-<summary>What the hot path allocates (nothing), and how it stays that way.</summary>
+<summary>What the hot path allocates (nothing, with the exceptions named here), and how it stays that way.</summary>
 
 A SparseSet allocates its two `Uint32Array`s once, at construction. Every method afterward does nothing but integer arithmetic and typed-array reads/writes:
 
@@ -1790,10 +1797,7 @@ numbers that starts at 2^31 on 64-bit Node and at 2^30 on pointer-compressed V8 
 Chrome and Electron use). It is a property of the engine's call, not of the library: a plain loop
 without lite-o1 showed the same counts (checked on `CoarseTimerWheel.forEach`, 2026-11-18).
 
-Reading a fractional number back can allocate one number per call (`CuckooMap.get`,
-`RingDeque.popFront`, `MinStack.pop`, `RingLog.newest`, `SparseTable.query`, `Reservoir.get` were seen to;
-[`LEDGER.md`](https://github.com/PeshoVurtoleta/lite-o1/blob/main/LEDGER.md) B3). Of these methods, only
-`CuckooMap.get` was measured with whole numbers outside V8's small-integer range; it allocates there too.
+Some reads in these tables can also allocate: see [Reading a number back can allocate](#reading-a-number-back-can-allocate) below.
 
 **RingDeque** allocates its single `Float64Array` once, at construction:
 
@@ -1805,6 +1809,8 @@ Reading a fractional number back can allocate one number per call (`CuckooMap.ge
 | `clear()`                        | **0** (head + count = 0) |
 | `forEach(fn)`                    | **0**                    |
 | `new RingDeque(...)`             | once, at construction (one typed array) |
+
+**0** for a read here means for small whole numbers. See [Reading a number back can allocate](#reading-a-number-back-can-allocate).
 
 The value guard is a two-test branchless check on the hot body -- `typeof v !== 'number' || v !== v` (the second catches NaN once the type is known) -- with the message-building `_bad` / `_full` throw builders on the cold path (again using `String(v)`, never a template literal, so a Symbol / BigInt value fails closed rather than crashing raw). The torture and perf gates prove RingDeque at **0 B/op** across FIFO / LIFO / both-ends interleave churn, with a 0-delta on the `Float64Array` backing (fixed capacity -- no resize) and the leak tracker back at `size() = 0`.
 
@@ -1835,19 +1841,23 @@ The value guard is a two-test branchless check on the hot body -- `typeof v !== 
 | `[Symbol.iterator]()`            | a `[value,seq]` tuple + `{value,done}` per step (protocol) |
 | `new MonoDeque(...)`             | once, at construction (both typed arrays) |
 
+**0** for a read here means for small whole numbers (`frontSeq` has the same shape and was not measured). See [Reading a number back can allocate](#reading-a-number-back-can-allocate).
+
 The value guard is the same branchless typeof-first check as RingDeque (`typeof v !== 'number' || v !== v`), with the `_bad` / `_full` / `_seqOverflow` / `_badSeq` throw builders (all using `String(v)`) on the cold path. The dominated-pop loop only decrements `count` -- it touches no store -- which is also why a full-ring push is a byte-identical no-op (a full ring is full of non-dominated entries, so the loop provably ran zero iterations). The torture and perf gates prove MonoDeque at **0 B/op** across push-churn / bulk-evict / value-read scenarios, with a 0-delta on BOTH `Float64Array` columns (fixed capacity -- no resize) and the leak tracker back at `size() = 0`. `forEach` is the alloc-free O(k) scan; `[Symbol.iterator]` is the one op that allocates, by generator protocol.
 
 **MinStack** allocates its two `Float64Array` columns (value + ext) once, at construction:
 
 | Operation                        | Steady-state allocations |
 | -------------------------------- | ------------------------ |
-| `push(v)`                        | **0** (one carry compare, worst-case) |
+| `push(v)`                        | **0** (one carry compare, worst-case; a freshly computed number can be boxed at a call V8 does not inline) |
 | `pop()`                          | **0** (top pointer `n--`) |
 | `peek()` / `extreme()`           | **0** (one prefix read)  |
 | `clear()`                        | **0** (`n = 0`)          |
 | `forEach(fn)`                    | **0** (O(k) scan)        |
 | `[Symbol.iterator]()`            | a `{value,done}` per step (protocol) |
 | `new MinStack(...)`              | once, at construction (both typed arrays) |
+
+**0** for a read here means for small whole numbers. See [Reading a number back can allocate](#reading-a-number-back-can-allocate).
 
 The value guard is the same branchless typeof-first check as RingDeque (`typeof v !== 'number' || v !== v`), with the `_bad` / `_full` throw builders (using `String(v)`) on the cold path. The running-extreme carry is a single compare against the prior prefix (no loop), so `push` is WORST-CASE O(1) -- not amortized -- and `pop` recomputes nothing (the prefix below the new top is already correct). The full check precedes every store, so a full-stack push is a byte-identical no-op. The torture and perf gates prove MinStack at **0 B/op** across push-churn / pop-drain / extreme-read scenarios, with a 0-delta on BOTH `Float64Array` columns (fixed capacity -- no resize) and the leak tracker back at `size() = 0`. `forEach` is the alloc-free O(k) scan; `[Symbol.iterator]` is the one op that allocates, by generator protocol.
 
@@ -1936,9 +1946,11 @@ The id / delay / ticks guards are the same branchless typeof-first checks, with 
 | `[Symbol.iterator]()`            | a `{value,done}` per step (protocol) |
 | `new RingLog(...)`               | once, at construction (the ring) |
 
+**0** for a read here, and for the value a full `push` returns, means for small whole numbers. See [Reading a number back can allocate](#reading-a-number-back-can-allocate).
+
 The value guard is the same branchless typeof-first check as RingDeque (`typeof v !== 'number' || v !== v`), with the `_bad` throw builder (using `String(v)`) on the cold path -- so a Symbol / BigInt value fails closed rather than crashing raw, and a bad push (even into a FULL log) is a byte-identical no-op (the throw precedes the overwrite). A full push is a SINGLE overwrite (never a run), so push is WORST-CASE O(1) -- there is no amortized spike and no max-single-op line. The torture and perf gates prove RingLog at **0 B/op** across fill-churn / steady-overwrite-churn / get-scan / forEach-drain scenarios, with a 0-delta on the `Float64Array` backing (fixed capacity -- no resize) and the leak tracker back at `size() = 0`. `forEach` is the alloc-free O(size) scan; `[Symbol.iterator]` is the one op that allocates, by generator protocol.
 
-**CuckooMap** allocates its stamp column (`Uint16Array`) + two `Float64Array` columns (key + value) once, at construction. The rows below are for TurboFan code, with the limits listed under [CuckooMap](#cuckoomap): among them, `get` of a value outside the small-integer range can allocate one number per call, and large numbers your loop computes or reads from a `Float64Array` can allocate. Published 1.13.3 has more cases (the known issue there):
+**CuckooMap** allocates its stamp column (`Uint16Array`) + two `Float64Array` columns (key + value) once, at construction. The rows below are for TurboFan code, with the limits listed under [CuckooMap](#cuckoomap): among them, `get` of a value outside the small-integer range can allocate one number per call ([Reading a number back can allocate](#reading-a-number-back-can-allocate)), and large numbers your loop computes or reads from a `Float64Array` can allocate. Published 1.13.3 has more cases (the known issue there):
 
 | Operation                        | Steady-state allocations |
 | -------------------------------- | ------------------------ |
@@ -1951,6 +1963,8 @@ The value guard is the same branchless typeof-first check as RingDeque (`typeof 
 | `[Symbol.iterator]()`            | a `[key, value]` tuple + `{value,done}` per step (protocol) |
 | `new CuckooMap(...)`             | once, at construction (stamp column + both columns) |
 
+**0** for `get` means for small whole numbers. See [Reading a number back can allocate](#reading-a-number-back-can-allocate).
+
 Both the key and value guards are branchless typeof-first checks (`typeof k !== 'number' || !Number.isSafeInteger(k)` and `typeof v !== 'number' || v !== v`), with the `_badKey` / `_badVal` / `_full` / `_fail` throw builders (using `String(x)`) on the cold path -- so a Symbol / BigInt / object never reaches the hash arithmetic or coerces, and a rejected mutation is a byte-identical no-op. The hash is a murmur-style int32 finalizer over the 53-bit key with two per-instance seeds, in int32 math. It is written out in `_h1`, `_h2` and the eviction loop, so only a masked bucket index is returned and no int32 hash crosses a call; a must-fail arm of `npm run torture:d8` puts the 1.13.3 hash back. The bucketized cuckoo probes + eviction chain are typed-slot arithmetic; the only `set`-path allocation by design is the RARE in-place re-seed's snapshot (astronomically rare at the 0.90 load ceiling, so the amortized-O(1) `set` and the torture gate's 0 B/op both hold). Large negative keys, and evictions that move such keys and fractional values, are gated by `test/CuckooMapAlloc.test.js` on Node and by `torture:d8`. The torture and perf gates prove CuckooMap at **0 B/op** across get-hit / has-hit / set-churn (delete + re-insert) / update-in-place / forEach-drain scenarios on Node, with small whole-number keys and values, with a 0-delta on all backing buffers (fixed capacity -- no resize at moderate load) and the leak tracker back at `size() = 0`. `forEach` is the alloc-free O(capacity) scan; `[Symbol.iterator]` is the one op that allocates, by generator protocol.
 
 **SparseTable** allocates its two immutable `Float64Array` columns (a source copy + the flat `n*(K+1)` table) once, at construction:
@@ -1962,6 +1976,8 @@ Both the key and value guards are branchless typeof-first checks (`typeof k !== 
 | `forEach(fn)`                    | **0** (O(length) source scan) |
 | `[Symbol.iterator]()`            | a `{value,done}` per step (protocol) |
 | `new SparseTable(...)`           | once, at construction (the source copy + the O(n log n) table -- the disclosed co-headline) |
+
+**0** for a read here means for small whole numbers. See [Reading a number back can allocate](#reading-a-number-back-can-allocate).
 
 The element guard is the same branchless typeof-first check as RingDeque / MinStack (`typeof v !== 'number' || v !== v`) applied to every source element at build, with the `_badElem` throw builder (using `String(v)`) on the cold path -- so a Symbol / BigInt element fails closed rather than crashing raw, and a bad source is a byte-identical no-op (the throw precedes any table allocation -- nothing half-built escapes). The query is WORST-CASE O(1) (never a run), so there is no amortized spike and no max-single-op line; the one-time O(n log n) build + `n*(floor(log2 n)+1)`-cell table space are the disclosed co-headline (paid at construction, EXCLUDED from the per-op claim). The torture and perf gates prove SparseTable at **0 B/op** across query (wide window) / at-read / forEach-drain scenarios, with a 0-delta on both immutable backing buffers (build-once -- no rebuild) and the leak tracker back at `size() = 0`. `forEach` is the alloc-free O(length) scan; `[Symbol.iterator]` is the one op that allocates, by generator protocol.
 
@@ -2049,6 +2065,8 @@ RankSelect is the STATIC succinct rank/select bitvector index (cs-poppy -- Zhou/
 | `forEach(fn)`                | **0** (ascending decode; HOIST the callback) |
 | `new EliasFano(source)`      | once, at construction (the packed low store + the composed RankSelect) |
 
+**0** for `access` means for small whole numbers. See [Reading a number back can allocate](#reading-a-number-back-can-allocate).
+
 EliasFano is the STATIC succinct encoding of a monotone non-decreasing integer sequence (quasi-succinct -- Elias 1974 / Fano 1971, Vigna's quasi-succinct indices): the low `L` bits are bit-packed and the upper bits are a unary-gap bitvector read through a COMPOSED RankSelect, for `~2 + ceil(log2(U/n))` bits/element -- near the information-theoretic minimum for a sorted set. `access(i)` is one `select1` + one low read: O(1) TYPICAL, worst-case O(log n) (the bounded `select1`: hybrid linear / binary search, `<= 14` binary iterations at the 2^25 cap on the upper bitvector), so it does NOT join the strict worst-case-O(1) cohort; there is still NO max-single-op line. `nextGEQ(x)` (successor-or-equal) is the family's first DATA-DEPENDENT op: two bounded `select0` seeks land the target bucket, then a bounded in-bucket binary search over the sorted low bits -- O(1) TYPICAL on well-distributed keys (buckets average ~1 element at `L`), O(log n) WORST-CASE on clustered keys. It is labeled as such, never as a clean "expected O(1)" nor as worst-case O(1) ([`decisions/0025`](./decisions/0025-eliasfano.md)). Built from a SORTED numeric source COPIED into the packed store (immutable -- rebuild to change); an unsorted / negative / non-integer value, or `n` / `U` past the ceiling, throws `[lite-o1]` BEFORE any typed array is allocated (it does NOT sort internally), while the queries never throw (a bad `i` -> `access` undefined; `x` > max or a bad `x` -> `nextGEQ` -1). The O(n) build + the succinct space are the disclosed co-headline, EXCLUDED from the per-op claim. The torture and perf gates prove EliasFano at **0 B/op** across `access` / `nextGEQ` / `forEach`, with a 0-delta on every backing buffer (build-once -- no rebuild) and the leak tracker back at `size() = 0`. Sub-logarithmic predecessor/successor (O(log log U)) is `@zakkster/lite-loglogn`'s domain; arbitrary-index mutable range queries are `@zakkster/lite-logn`'s Fenwick.
 
 **Reservoir** allocates one fixed `Float64Array` of `k` slots once, at construction (the reservoir store `_store`; the seen-count, two int32 generator state words, and seed are scalars -- nothing else is ever allocated):
@@ -2056,13 +2074,13 @@ EliasFano is the STATIC succinct encoding of a monotone non-decreasing integer s
 | Operation                    | Steady-state allocations |
 | ---------------------------- | ------------------------ |
 | `add(v)`                     | **0** (one xoroshiro64* step, two when the item can be kept, + one compare + a probability-`k/i` conditional store) |
-| `get(i)`                     | **0** for small whole numbers (one bounds check + one typed read) |
+| `get(i)`                     | **0** for small whole numbers ([Reading a number back can allocate](#reading-a-number-back-can-allocate)) (one bounds check + one typed read) |
 | `size` / `seen` / `capacity` / `seed` | **0** (O(1) getters) |
 | `clear()` / `reset()`        | **0** (reset the seen count; `reset()` also replays the stream -- no store touched) |
 | `forEach(fn)`                | **0** (scan the live sample; HOIST the callback) |
 | `new Reservoir(k, seed)`     | once, at construction (the fixed `k`-slot `Float64Array`) |
 
-Reservoir is the STREAMING uniform sampler (Algorithm R, due to Alan Waterman, described by Vitter 1985; Knuth, Vol. 2, 3.4.2): it keeps a uniform-random sample of `k` items drawn from a stream of unknown, unbounded length in FIXED memory. The first `k` items are stored, then for the i-th item (1-indexed) `add` retains it with probability `k/i` by overwriting a uniformly chosen slot -- one xoroshiro64* step (Blackman and Vigna; 64 bits of state in two int32 words), a second one only when the item can be kept, + one compare + one conditional store, never a run, so `add` is TRUE WORST-CASE O(1) and prints NO max-single-op line. The reservoir IS the sample: read it with `get(i)` / `forEach` / iterate (there is deliberately NO `sample()`). It completes the sampling trio -- RandomSet draws uniformly from a MATERIALIZED live set (stores every member), AliasTable is the STATIC WEIGHTED draw, Reservoir samples uniformly from an UNBOUNDED stream storing NOTHING but the sample. The index is a 64-bit draw, `floor((hi + lo / 2^32) * (n + 1) / 2^32)` for `n` items already seen, never a modulo. Its residual multiply bias grows with the stream: up to about 0.0000060% by 2^40 items, about 0.049% near the 2^53 limit -- DISCLOSED, not coded around (rejection sampling would break the worst-case O(1)). Every seed is mixed once in the constructor (fmix32, the MurmurHash3 finalizer by Austin Appleby), so a counter is a fine seed source and the same seed in another class gives an unrelated stream; two Reservoirs with the same seed still give identical sequences. `Date.now()` alone repeats within one millisecond; use `crypto.getRandomValues` for a seed nobody can guess. `.seed` returns your seed as uint32. Seeded sequences differ from 1.13.x; pin `~1.13` to keep the old ones. Sampling is statistical, not cryptographic ([`decisions/0026`](./decisions/0026-reservoir.md)). `k` is fixed and EXACT (not power-of-two rounded); a bad `k` / seed throws `[lite-o1]` before any allocation, a non-clean value throws (typeof-first, byte-identical no-op), and the `2^53` seen-count ceiling throws (a `>=` guard -- past it the seen counter stops being exact); `get()` never throws (a bad `i` -> undefined). `clear()` empties without reseeding (the RNG stream continues); `reset()` empties AND replays the draw sequence from the start. In optimised (TurboFan) code, the torture and perf gates prove Reservoir at **0 B/op** across `add` / `get` (measured with small whole numbers; a `get` of a fractional value can allocate one number per call, LEDGER.md B3, and whole numbers outside V8's small-integer range were not measured), with a 0-delta on the backing buffer (fixed `k` slots -- `seen` grows but the store never does) and the leak tracker back at `size() = 0`. For a weighted stream sample (A-Res) or a sliding-window sample, neither ships -- Reservoir is the uniform whole-stream sampler.
+Reservoir is the STREAMING uniform sampler (Algorithm R, due to Alan Waterman, described by Vitter 1985; Knuth, Vol. 2, 3.4.2): it keeps a uniform-random sample of `k` items drawn from a stream of unknown, unbounded length in FIXED memory. The first `k` items are stored, then for the i-th item (1-indexed) `add` retains it with probability `k/i` by overwriting a uniformly chosen slot -- one xoroshiro64* step (Blackman and Vigna; 64 bits of state in two int32 words), a second one only when the item can be kept, + one compare + one conditional store, never a run, so `add` is TRUE WORST-CASE O(1) and prints NO max-single-op line. The reservoir IS the sample: read it with `get(i)` / `forEach` / iterate (there is deliberately NO `sample()`). It completes the sampling trio -- RandomSet draws uniformly from a MATERIALIZED live set (stores every member), AliasTable is the STATIC WEIGHTED draw, Reservoir samples uniformly from an UNBOUNDED stream storing NOTHING but the sample. The index is a 64-bit draw, `floor((hi + lo / 2^32) * (n + 1) / 2^32)` for `n` items already seen, never a modulo. Its residual multiply bias grows with the stream: up to about 0.0000060% by 2^40 items, about 0.049% near the 2^53 limit -- DISCLOSED, not coded around (rejection sampling would break the worst-case O(1)). Every seed is mixed once in the constructor (fmix32, the MurmurHash3 finalizer by Austin Appleby), so a counter is a fine seed source and the same seed in another class gives an unrelated stream; two Reservoirs with the same seed still give identical sequences. `Date.now()` alone repeats within one millisecond; use `crypto.getRandomValues` for a seed nobody can guess. `.seed` returns your seed as uint32. Seeded sequences differ from 1.13.x; pin `~1.13` to keep the old ones. Sampling is statistical, not cryptographic ([`decisions/0026`](./decisions/0026-reservoir.md)). `k` is fixed and EXACT (not power-of-two rounded); a bad `k` / seed throws `[lite-o1]` before any allocation, a non-clean value throws (typeof-first, byte-identical no-op), and the `2^53` seen-count ceiling throws (a `>=` guard -- past it the seen counter stops being exact); `get()` never throws (a bad `i` -> undefined). `clear()` empties without reseeding (the RNG stream continues); `reset()` empties AND replays the draw sequence from the start. In optimised (TurboFan) code, the torture and perf gates prove Reservoir at **0 B/op** across `add` / `get` (measured with small whole numbers; for other values see [Reading a number back can allocate](#reading-a-number-back-can-allocate)), with a 0-delta on the backing buffer (fixed `k` slots -- `seen` grows but the store never does) and the leak tracker back at `size() = 0`. For a weighted stream sample (A-Res) or a sliding-window sample, neither ships -- Reservoir is the uniform whole-stream sampler.
 
 **WindowFoldUint32** allocates its two `Uint32Array` columns (a raw-mask lane + a partial-aggregate lane) once, at construction -- the same DABA-Lite substrate as WindowFold, at Uint32 width:
 
@@ -2077,6 +2095,77 @@ Reservoir is the STREAMING uniform sampler (Algorithm R, due to Alan Waterman, d
 | `new WindowFoldUint32(capacity, op)` | once, at construction (the two `Uint32Array` lanes) |
 
 WindowFoldUint32 is the BITWISE / MASKING window engine -- the sibling `WindowFold` couldn't be, and that is the lesson: a `Float64` aggregate lane holds integers to 2^53, but `& | ^` coerce to 32-bit and AND's all-ones identity has no clean Float64 expression, so register width (not taste) forces a separate typed member. Data type dictates structure. It is the DABA-Lite de-amortized sliding-window fold (identical six-cursor core to WindowFold) over three associative bitwise monoids: `OR` (identity `0`, union of masks), `AND` (identity `0xFFFFFFFF`, intersection), `XOR` (identity `0`, rolling parity). The operator is frozen at construction (a ctor-cached int drives a switch-free combine); `push` / `evict` / `query` are each worst-case O(1) (<= 2 combines, no window-size branch, no flip spike), so there is NO max-single-op line, and `query()` is a single ALU op (`partialA | partialB`) with zero FP. `query()` on an empty window returns the operator identity, never undefined, as an UNSIGNED uint32. The mask arg is a STRICT uint32 -- `typeof mask === 'number' && (mask >>> 0) === mask`, i.e. an integer in `[0, 2^32)`; a float, negative, `>= 2^32`, NaN, Symbol, or BigInt throws `[lite-o1]` typeof-first (byte-identical no-op). It is NEVER coerced: a 53-bit compound integer would silently strip its top bits under `>>> 0`, corrupting the aggregate, so it fails closed instead (the HierarchicalTimerWheel / Reservoir precedent). `-1` is NOT accepted as all-ones -- pass `0xFFFFFFFF`. Fixed capacity (rounds up to a power of two), fail closed on a full push ([`decisions/0027`](./decisions/0027-windowfolduint32.md)). The torture and perf gates prove WindowFoldUint32 at **0 B/op** across `push` / `evict` / `query`, with a 0-delta on both backing lanes and the leak tracker back at `size() = 0`. Non-overlap: `WindowFold` is the NUMERIC (SUM/MIN/MAX/PRODUCT, Float64) sibling; for arbitrary-index / out-of-order range aggregation use `@zakkster/lite-logn`'s Fenwick.
+
+### Reading a number back can allocate
+
+Reading a number back from some of these structures can make one heap number per call, when the number is not a
+small whole number. The results are correct.
+
+A **small whole number** is a whole number in V8's small-integer range: [-2^31, 2^31) on 64-bit Node, and
+[-2^30, 2^30) on pointer-compressed V8 (the build type Chrome and Electron use). `-0` and the infinities are not.
+
+Seen with each method run alone in a loop, two instances in turn, measured on 2027-01-01 with Node v26.8.2 and
+V8 15.7.37:
+
+- with fractions and with large whole numbers: `RingDeque` `popFront` / `popBack` / `peekFront` / `peekBack`,
+  `MonoDeque.value`, `MinStack` `pop` / `peek` / `extreme`, `RingLog` `push` (the value it returns) / `get` /
+  `oldest` / `newest`, `CuckooMap.get`, `SparseTable` `query` / `at`, `Reservoir.get`;
+- with large whole numbers: `EliasFano.access`.
+
+`MonoDeque.frontSeq` has the same shape and was not run.
+
+**Why.** Such a method has two results: `undefined` when there is nothing to return, or a number.
+When V8's top compiler inlines the method, the two become one value. V8 keeps that value as an object, so it
+builds a heap number on every read, even if the empty case never happens, unless a later compiler step removes it.
+A call that V8 does not inline allocates too. No change to the methods that keeps
+the same API, of those tried, fixes it for good.
+Evidence: [`LEDGER.md`](https://github.com/PeshoVurtoleta/lite-o1/blob/main/LEDGER.md) B3.
+
+**What helps, first choice: store slot numbers.** Keep small slot numbers in the structure and your values in your
+own `Float64Array`. This read 0 allocations on 64-bit Node and pointer-compressed V8, also with inlining off and in
+Maglev code, V8's middle compiler (run with `RingDeque` and `CuckooMap` of 1.14.0, 2026-12-26, Node v26.8.2 and
+V8 15.7.37, 5 runs per cell). You hand out and reuse the slots yourself.
+
+```js
+import { RingDeque } from '@zakkster/lite-o1';
+
+const CAP = 4;                          // a power of two, so the capacity stays 4
+const values = new Float64Array(CAP);   // your numbers, one per slot
+const free = new RingDeque(CAP);        // slot numbers not in use
+const queue = new RingDeque(CAP);       // slot numbers, in queue order
+for (let s = 0; s < CAP; s++) free.pushBack(s);
+
+for (let i = 0; i < 3; i++) {
+    const s = free.popFront();          // take a slot
+    queue.pushBack(s);                  // throws if no slot was free
+    values[s] = i + 0.25;
+}
+
+let sum = 0;
+let s;
+while ((s = queue.popFront()) !== undefined) {
+    sum += values[s];                   // read your own column
+    free.pushBack(s);                   // hand the slot back
+}
+console.log(sum, free.size);            // 3.75 4
+```
+
+One exception: a helper of your own that returns the fractional value and is not inlined still allocates. The pattern
+does not fit `MonoDeque`, `MinStack.extreme` or `SparseTable.query`, which order by the value, and it does not fit
+`Reservoir`, which does not tell you which item it drops, nor `EliasFano`, which stores the sorted numbers themselves.
+
+**Second choice: check the size first.** `if (q.size !== 0) x = q.popFront();` This is advice from measurements, and
+no gate checks it. It reads 0 only while V8 inlines the read: hold the object in one local, make one check per read,
+make no call in between, and do not merge the result with `undefined` or `null`. In Maglev code on Node, or with
+inlining off, it allocates. Write the test as `!== 0`; `size > 0` allocates. It is only for reads that need a non-empty
+structure (`pop*`, `peek*`, `extreme`, `value`, `oldest`, `newest`), not for `get`, `at`, `query`, `access` or the value
+`RingLog.push` returns.
+
+`SparseTable.query` has no reliable pattern.
+
+**What is gated.** `test/HeapNumberAlloc.test.js` checks two things on Node, each at most 2 minor GCs per window:
+the slot pattern (with a plain `popFront` loop as a control that must allocate) and `MinStack.push` of values that
+already are number objects. The rest of this section is measured and reported, not gated.
 
 </details>
 
@@ -2104,7 +2193,7 @@ WindowFoldUint32 is the BITWISE / MASKING window engine -- the sibling `WindowFo
 
 ## Testing
 
-**1412 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
+**1423 deterministic `node:test` cases**, plus a torture gate, a hard perf gate, and the O(1) witness gate.
 
 ```bash
 npm test           # node:test cases (contract + boundary + differential fuzz)
