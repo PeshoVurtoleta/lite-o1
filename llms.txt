@@ -413,8 +413,11 @@ KNOWN ISSUE in 1.14.0 and 1.14.1, fixed in Unreleased: push made one heap number
 not empty, the running extreme did not change, that extreme was not a small whole number, and the pushed
 value was an object to V8 (e.g. any number, small or not, read from an ordinary array that also holds an
 object). In warm-up (Maglev) code on Node the source of the value did not matter. Results were correct.
-Earlier versions were not measured. A freshly computed number can still be boxed at a push call V8 does not inline. Speed was
-not measured.
+Earlier versions were not measured. A freshly computed number can still be boxed at a push call V8 does not inline.
+Speed of the fix, one run on one machine (2027-01-02, Node 26.8.2, Apple M4 Pro), two loops: no loss beyond the 5 %
+limit set before the run, but the loop of push, extreme() and pop where every push sets a new minimum read about 3 %
+slower, outside the 95 % interval of an equal copy of the build before the fix. The pushes that made the heap number
+were not timed. Figures: LEDGER.md (repository only) entry B9.
 
 - push(v) -> this         Push v onto the top, carrying the running extreme in ONE
                           compare. Fail closed: a non-clean value throws [lite-o1]

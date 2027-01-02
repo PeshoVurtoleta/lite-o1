@@ -687,7 +687,7 @@ and `decisions/`; they are not copied here.
 - **What happened:** `MinStack.push` made one heap number on each push that left the running extreme unchanged, when
   the stack was not empty, that extreme was a fraction or outside V8's small-integer range, and the pushed value reached
   `push` tagged (for example read from an ordinary array that also holds an object). The pushed value itself could be a
-  small whole number. A push that set a new extreme cost nothing. Results were correct.
+  small whole number. A push that set a new extreme made none. Results were correct.
 - **Root cause:** `push` chose the running extreme between the caller's own number and a double loaded from the column,
   and V8 merged the two into one tagged value: one new heap number, built from the load (graph:
   `.handoff/qfrac/review-r1/hn-mspush.txt`). Both compilers did it: with TurboFan off (Maglev code) 58302133 also reads
@@ -714,7 +714,27 @@ and `decisions/`; they are not copied here.
   - Parity of 45b97852 against 58302133: 882,022 operations, both kinds, capacities 1 to 64 and 4096, both columns
     compared bit for bit: the same. Four wrong builds are caught.
   - Bytecode: `MinStack.push` 159 -> 165; every other length unchanged.
-- **Not shown:** speed was not measured (`push` now reads the typed array once more). Versions before 1.14.0 were not
+- **Cost (2027-01-02):** 57c89bb2 against 58302133, median ratio of rates [95 % interval], above 1 is a higher rate. One
+  strict run on one machine, 40 rounds, host quiet at the start, load 1.4 to 2.9, Node v26.8.2, darwin-arm64 (Apple M4
+  Pro) (`.handoff/minstack-push/ab/`, rule fixed before the run). NO LOSS = interval from 0.95 up at both depths; LOSS =
+  interval wholly under 0.97 at either. A first run was stopped by hand in round 10 and not judged.
+
+  | Loop | Depth | 57c89bb2 | Equal copy of 58302133 |
+  |---|---|---|---|
+  | `push`, `extreme()`, `pop`; every push sets a new minimum | 1e4 | 0.969 [0.966, 0.975] | 1.001 [0.995, 1.006] |
+  | the same | 1e5 | 0.968 [0.962, 0.973] | 1.001 [0.994, 1.007] |
+  | `push`, `pop` of number objects (fractions) that keep the minimum, a small whole number | 1e4 | 1.001 [1.000, 1.003] | 0.999 [0.998, 1.000] |
+  | the same | 1e5 | 1.045 [1.040, 1.052] | 0.997 [0.986, 1.012] |
+
+  - Verdict NO LOSS for both loops. But the first loop read about 3 % slower at both depths, outside the 95 % interval
+    of the equal copy; at depth 1e3 it read 0.964 [0.958, 0.972], shown but not judged. No gain is claimed for the
+    second loop.
+  - Neither loop is the case of this entry. The minimum kept in the second loop is -1e4 or -1e5, a small whole number,
+    and there 58302133 makes no heap number: 0 minor GCs per 1e6 operations on both builds. The same loop with a
+    fractional minimum reads 15 on 58302133 and 0 on 57c89bb2 (minor GCs, 1 MB semi-space, shared host, counts only, 3
+    runs per depth, 2027-01-02, Node v26.8.2, `.handoff/minstack-push/speed-docs/logs/keepcount.log`).
+  - The control slowed by 15 % was caught in all four cells. The cause of the 3 % was not looked for.
+- **Not shown:** the speed of the pushes that made the heap number, and of `'max'` stacks. Versions before 1.14.0 were not
   measured.
 - **Law:** 6 and 11.
 - **Gate:** `test/HeapNumberAlloc.test.js`, Node only: `push` of number objects into `'min'` and `'max'` stacks, at

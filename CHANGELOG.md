@@ -44,7 +44,10 @@ extra minor GCs. Results were correct. Measured on 1.14.0; 1.14.1 has the same
 
 - `push` now chooses the extreme with the copy it reads back from its `Float64Array`.
 - A number the caller computes fresh, at a call V8 does not inline, still becomes a heap number at the call.
-- Speed was not measured.
+- Speed, one run on one machine (2027-01-02, Node 26.8.2, Apple M4 Pro), two loops: no loss beyond the 5 % limit set
+  before the run, but the loop of `push`, `extreme()` and `pop` where every push sets a new minimum read about 3 %
+  slower, outside the 95 % interval of an equal copy of the build before the fix. The pushes that made the heap number
+  were not timed. Figures: `LEDGER.md`, entry B9 (repository only).
 
 In Node 24 and 26, before V8's top compiler takes the loop over:
 

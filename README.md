@@ -775,7 +775,11 @@ stack was not empty, the running minimum (or maximum) did not change, that minim
 number, and the pushed value was an object to V8 (for example any number, small or not, read from an ordinary array
 that also holds an object). In warm-up (Maglev) code on Node the source of the value did not matter. Results were
 correct. Earlier versions were not measured. A number you compute fresh can still become a heap
-number at a `push` call that V8 does not inline. Speed was not measured.
+number at a `push` call that V8 does not inline. Speed of the fix, one run on one machine (2027-01-02, Node 26.8.2,
+Apple M4 Pro), two loops: no loss beyond the 5 % limit set before the run, but the loop of `push`, `extreme()` and `pop`
+where every push sets a new minimum read about 3 % slower, outside the 95 % interval of an equal copy of the build
+before the fix. The pushes that made the heap number were not timed. Figures:
+[`LEDGER.md`](https://github.com/PeshoVurtoleta/lite-o1/blob/main/LEDGER.md), entry B9.
 
 Every `push` / `pop` / `peek` / `extreme` is WORST-CASE O(1) and zero-allocation after construction; `pop()` / `peek()` / `extreme()` return `undefined` on empty (never throw). `pop()` / `peek()` / `extreme()` of a number that is not a small whole number are an exception to zero allocation: see [Reading a number back can allocate](#reading-a-number-back-can-allocate). A push on a full stack throws a `[lite-o1]` error as a byte-identical no-op -- fail closed, no silent drop. For BOTH the min and the max of the same stack, run two MinStacks (`kind` is frozen per instance). The `witness` harness witnesses MinStack's `extreme()` holding its ops/ms while a full-stack rescan collapses as the stack grows:
 
