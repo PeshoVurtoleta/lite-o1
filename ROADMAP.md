@@ -1160,3 +1160,60 @@ shipped method is one function behind 3 wrappers. The gap between the copied loo
 - Small sets must keep the plain loop. The threshold is somewhere between 8 and 32 words; not measured.
 - NOT tested: x64, other Node versions, other densities, the other four methods, bytecode size and inlining in a caller.
 - **Reopens with:** a consumer that counts large sets often. Fix the kill rule before the run.
+
+## Adaptive numeric sort: runs, Pratt, radix (note added 2027-01-01 from the Learning session; PARKED by the maintainer, a LEAD, not a plan)
+
+Idea (the maintainer's): a Timsort-like hybrid for typed arrays, from a Pratt Shellsort and a radix sort. No member of
+this package sorts today, the roster is closed at twenty-one (section 7), and a sort is not O(1). So its home is not
+decided, and a member here would be a deliberate re-opening.
+
+The prototype for a `Float64Array` of n values, in place:
+
+1. Count the descents `d` (`a[i] < a[i - 1]`). `d = 0`: sorted, done. `d = n - 1`: reverse, done.
+2. If `8 * d <= n`, try insertion sort with a budget of `4 * n` moves. When the budget runs out, the array is still a
+   permutation of the input, and step 3 takes over.
+3. `n <= 512`: Pratt's Shellsort. Otherwise: LSD radix sort, 6 passes of 11 bits.
+
+Pratt's Shellsort: gaps are all `2^a * 3^b < n`, largest first. Each gap needs one pass of
+`x = a[i - h]; y = a[i]; a[i - h] = min(x, y); a[i] = max(x, y)`, with no data-dependent branch.
+
+Measured on a prototype (`hybrid.mjs` and its logs, kept only locally, in the git-ignored
+`.handoff/research/adaptive-sort/`). PRELIMINARY: one host. Apple M4 Pro, Node v26.8.2, under `quiet-lock` (host QUIET,
+load1 1.12), 2 runs, median of 9 rounds, 131,072 values per lane and round, the copy-in time subtracted. The
+hybrid and the radix sort matched the built-in sort on 6,000 arrays: 5,709 with n up to 200, and 291 larger (up to
+3,979), which were only random, sorted or swapped halves. The compare was `!==`, so it does not see `-0` against `0`.
+ns per element, run 1 / run 2:
+
+| data | n | built-in `sort()` | Pratt alone | radix alone | hybrid |
+|---|---|---|---|---|---|
+| random | 16 | 8.9 / 8.9 | 5.6 / 5.6 | 343.8 / 300.2 | 7.1 / 6.9 |
+| random | 64 | 15.8 / 15.8 | 10.0 / 9.9 | 82.8 / 83.5 | 12.5 / 12.4 |
+| random | 256 | 22.3 / 22.2 | 15.1 / 15.1 | 28.4 / 28.4 | 17.4 / 17.6 |
+| random | 1,024 | 28.3 / 28.5 | 20.8 / 21.1 | 14.3 / 16.0 | 16.8 / 18.5 |
+| random | 4,096 | 34.6 / 35.2 | 28.2 / 28.1 | 12.1 / 11.3 | 14.4 / 13.8 |
+| 2% replaced | 256 | 8.5 / 8.6 | 15.1 / 15.4 | 28.7 / 29.1 | 2.7 / 2.8 |
+| 2% replaced | 1,024 | 12.2 / 12.4 | 20.8 / 21.5 | 15.5 / 15.4 | 19.1 / 19.0 (slower) |
+| sorted | 1,024 | 1.9 / 1.9 | 20.9 / 21.3 | 15.7 / 15.2 | 0.8 / 0.7 |
+| two sorted halves, swapped | 1,024 | 4.7 / 4.1 | 21.4 / 21.4 | 15.4 / 15.4 | 18.5 / 18.5 (slower) |
+| 8 distinct values | 4,096 | 14.1 / 14.6 | 30.5 / 28.8 | 12.7 / 12.2 | 14.9 / 14.7 (slower) |
+
+- **Where it loses.** "(slower)" means slower than the built-in sort in both runs. That is 10 of the 36 data and size
+  pairs measured: swapped halves from n = 64 up, 8 distinct values from n = 256 up, 2% replaced at n = 16 and 1,024.
+- **For few descents, the missing part is the merge.** In the 2% and swapped-halves rows at n = 1,024 the insertion sort
+  runs out of budget on every array. The radix sort that takes over is itself slower there than the built-in sort.
+  Merging the runs, as Timsort does, is the next thing to try. Not built. It would not help the 8 distinct values: more
+  than a third of their neighbours are descents, so step 2 never runs.
+- A second form returns the stable order of `Uint32` keys (key and index packed into one double; its cut to radix is at
+  n = 64). Against a copy of the LiteDepth radix loop, random keys: n = 16: 8.3 against 31.4 to 31.9 ns; n = 64: 13.0
+  against 12.0 to 13.1; n = 1,024: 8.0 to 8.6 against 6.2. So it is no replacement for LiteDepth's sort of big scenes.
+- Cost of the first form: a second buffer of n doubles and 48 KB of radix counters, allocated once, up front.
+- A `NaN` breaks it. On the Pratt path `min` / `max` copy it over other values; in steps 1 and 2 every compare with it
+  is false, so the array can come back unsorted. Filter it first, or fail closed. `-0` and `0` keep their input order in
+  steps 1 and 2; the built-in sort puts `-0` first.
+- NOT tested: x64, other Node versions, `Float32Array`, n above 4,096, the cuts (512, 64) and the budget, which are first
+  guesses, and allocation (no B/op gate was run).
+- No consumer that needs it. lite-ambient-fx sorts 32 `Float32` values per frame when `frameBudget` is on
+  (`_frameBudgetP90`), but only to read one p90, so a selection fits better. lite-gc-profiler, lite-fps-meter and
+  lite-charts sort typed arrays only for reports, text ticks, chart setup or data changes. lite-stats-math: a full sort
+  very likely loses to its quickselects at n = 64 (its LEDGER #3; a hint, not a run). LiteDepth: see above.
+- **Reopens with:** a consumer that needs the full sorted order often on a hot path. Fix the kill rule before the run.
